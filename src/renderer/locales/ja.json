@@ -2408,6 +2408,8 @@
   "Create an AGENTS.md for this project. Read the project first, then describe how it is built, tested and run, how it is laid out, and the conventions a coding agent should follow. Keep it short and accurate.": "このプロジェクトの AGENTS.md を作成してください。まずプロジェクトを読み、ビルド・テスト・実行の方法、構成、コーディングエージェントが従うべき規約を説明してください。短く正確にまとめてください。",
   "Archive worker chats in ChatGPT when their task is done": "タスクが完了したワーカーのチャットを ChatGPT でアーカイブする",
   "Goal paused": "ゴールを一時停止しました",
+  "Loop paused": "Loop を一時停止しました",
+  "The same final answer was recorded in three automatic rounds. Check the blocker before resuming.": "3 回の自動ラウンドで同じ最終回答が記録されました。再開する前に障害を確認してください。",
   "ChatGPT gave the same answer three times in a row, so Goal stopped asking. Open the chat to continue.": "ChatGPT が 3 回続けて同じ回答をしたため、ゴールは問いかけをやめました。続けるにはチャットを開いてください。",
   "Keep awake while a chat works": "チャットの作業中はスリープさせない",
   "Stops the computer from going to sleep, so long runs keep going. Some Windows laptops still sleep once the screen turns off; for those, choose “The computer and screen”.": "コンピューターがスリープしないようにして、長い実行を続けます。一部の Windows ノート PC は画面が消えるとスリープします。その場合は「コンピューターと画面」を選んでください。",

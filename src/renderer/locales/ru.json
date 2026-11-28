@@ -2518,6 +2518,8 @@
   "Create an AGENTS.md for this project. Read the project first, then describe how it is built, tested and run, how it is laid out, and the conventions a coding agent should follow. Keep it short and accurate.": "Создай AGENTS.md для этого проекта. Сначала прочитай проект, затем опиши, как его собирать, тестировать и запускать, как он устроен и каким соглашениям должен следовать агент для кода. Кратко и точно.",
   "Archive worker chats in ChatGPT when their task is done": "Архивировать чаты воркеров в ChatGPT, когда их задача выполнена",
   "Goal paused": "Цель приостановлена",
+  "Loop paused": "Цикл приостановлен",
+  "The same final answer was recorded in three automatic rounds. Check the blocker before resuming.": "В трёх автоматических раундах записан один и тот же итоговый ответ. Проверьте причину блокировки перед возобновлением.",
   "ChatGPT gave the same answer three times in a row, so Goal stopped asking. Open the chat to continue.": "ChatGPT трижды подряд дал один и тот же ответ, поэтому Цель перестала спрашивать. Откройте чат, чтобы продолжить.",
   "Keep awake while a chat works": "Не давать уснуть, пока чат работает",
   "Stops the computer from going to sleep, so long runs keep going. Some Windows laptops still sleep once the screen turns off; for those, choose “The computer and screen”.": "Не даёт компьютеру уйти в сон, чтобы долгие запуски продолжались. Некоторые ноутбуки с Windows всё равно засыпают, когда гаснет экран; для них выберите «Компьютер и экран».",

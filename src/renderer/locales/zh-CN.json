@@ -2408,6 +2408,8 @@
   "Create an AGENTS.md for this project. Read the project first, then describe how it is built, tested and run, how it is laid out, and the conventions a coding agent should follow. Keep it short and accurate.": "请为此项目创建一个 AGENTS.md。先阅读项目，然后说明如何构建、测试和运行它，它的结构，以及编码代理应遵循的约定。保持简短准确。",
   "Archive worker chats in ChatGPT when their task is done": "任务完成后在 ChatGPT 中归档工作者聊天",
   "Goal paused": "目标已暂停",
+  "Loop paused": "循环已暂停",
+  "The same final answer was recorded in three automatic rounds. Check the blocker before resuming.": "三个自动轮次记录了相同的最终答复。恢复前请检查阻碍原因。",
   "ChatGPT gave the same answer three times in a row, so Goal stopped asking. Open the chat to continue.": "ChatGPT 连续三次给出相同的回答，因此目标停止了追问。打开聊天以继续。",
   "Keep awake while a chat works": "聊天工作时保持唤醒",
   "Stops the computer from going to sleep, so long runs keep going. Some Windows laptops still sleep once the screen turns off; for those, choose “The computer and screen”.": "阻止电脑进入睡眠，让长时间运行继续。部分 Windows 笔记本在屏幕关闭后仍会睡眠；对于这类电脑，请选择“电脑和屏幕”。",

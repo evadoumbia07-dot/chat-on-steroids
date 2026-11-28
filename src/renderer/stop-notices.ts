@@ -21,6 +21,9 @@ export function stopNoticeTexts(): Record<(typeof STOP_NOTICE_TEXTS)[number], st
     'A chat is paused until you allow or deny a tool call in ChatGPT. Click to answer it in the app.':
       t('A chat is paused until you allow or deny a tool call in ChatGPT. Click to answer it in the app.'),
     'Goal paused': t('Goal paused'),
+    'Loop paused': t('Loop paused'),
+    'The same final answer was recorded in three automatic rounds. Check the blocker before resuming.':
+      t('The same final answer was recorded in three automatic rounds. Check the blocker before resuming.'),
     'ChatGPT gave the same answer three times in a row, so Goal stopped asking. Open the chat to continue.':
       t('ChatGPT gave the same answer three times in a row, so Goal stopped asking. Open the chat to continue.'),
     'The reviewer found a problem Goal cannot safely go past. Open the chat to check it.':

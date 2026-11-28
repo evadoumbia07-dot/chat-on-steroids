@@ -31,5 +31,5 @@ export const automaticLoopStalled: (rows: readonly LoopProgressRow[]) => boolean
   const recent = rounds.slice(-3);
   return recent.length === 3 && recent.every(r => r.valid && r.turnId && r.answer) &&
     new Set(recent.map(r => r.turnId)).size === 3 &&
-    recent.every(r => r.answer === recent[0].answer);
+    recent.every(r => r.answer === recent[0]?.answer);
 };

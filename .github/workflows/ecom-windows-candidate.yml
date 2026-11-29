@@ -1,0 +1,49 @@
+name: ECOM CoS Windows candidate (no publication)
+on:
+  push:
+    branches: [main, feat/ecom-cos-smart-loop-20261127]
+    paths: ['.github/workflows/ecom-windows-candidate.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ecom-cos-windows-candidate
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.repository == 'evadoumbia07-dot/chat-on-steroids'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: fa2e69cba3cd2c9f044932b54ef9f7c6b15c9f3b
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx vitest run test/unified-exec-mutex.test.ts test/exec-result-delivery.test.ts test/update.test.ts --maxWorkers=1
+      - name: Package and smoke test without publishing
+        run: npm run dist:x64
+      - name: Record candidate provenance and SHA256
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $commit = (git rev-parse HEAD).Trim()
+          if ($commit -ne 'fa2e69cba3cd2c9f044932b54ef9f7c6b15c9f3b') { throw 'Unexpected source commit' }
+          $file = Get-Item -LiteralPath 'release/Chat-On-Steroids-Setup-x64.exe'
+          $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          @{source_commit=$commit;sha256=$hash;bytes=$file.Length;name=$file.Name;release_published=$false;production_verified=$false} | ConvertTo-Json | Set-Content -LiteralPath 'release/ecom-windows-candidate.json'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ecom-cos-windows-x64-fa2e69cb-candidate
+          path: |
+            release/Chat-On-Steroids-Setup-x64.exe
+            release/ecom-windows-candidate.json
+          if-no-files-found: error
+          retention-days: 7

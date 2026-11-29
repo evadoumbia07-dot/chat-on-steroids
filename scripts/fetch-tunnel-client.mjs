@@ -7,7 +7,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { extractTunnelZip } from './extract-tunnel-zip.mjs';
 import { existsSync } from 'node:fs';
 import { chmod, cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -27,14 +27,6 @@ async function download(url, target) {
   const res = await fetchWithRetry(url, { headers: { 'user-agent': 'chat-on-steroids-build' } });
   if (!res.ok) throw new Error(`${url} -> HTTP ${res.status}`);
   await writeFile(target, Buffer.from(await res.arrayBuffer()));
-}
-
-function extractZip(zipPath, outDir) {
-  if (process.platform === 'win32') {
-    execFileSync('tar.exe', ['-xf', zipPath, '-C', outDir], { stdio: 'inherit' });
-  } else {
-    execFileSync('unzip', ['-q', '-o', zipPath, '-d', outDir], { stdio: 'inherit' });
-  }
 }
 
 async function flattenSingleDirectory(outDir) {
@@ -70,7 +62,7 @@ async function main() {
 
   await rm(outDir, { recursive: true, force: true });
   await mkdir(outDir, { recursive: true });
-  extractZip(zipPath, outDir);
+  extractTunnelZip(zipPath, outDir);
   await flattenSingleDirectory(outDir);
 
   const suffix = PLATFORM_INFO[platform].executableSuffix;

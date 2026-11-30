@@ -2881,6 +2881,20 @@ function stageMessagesActive(
   // Reservation is part of the same all-or-nothing plan as the queue entries: every check
   // above has passed by now, so no recipient can still turn out to be unreachable.
   const previousAssignments = new Map([...reserved].map((agent) => [agent, beginRevival(agent, labels.get(agent))]));
+  // Only fresh, never-offered native-owner messages are eligible for a
+  // reconnect retry. Legacy/unknown-effect rows must not acquire authority
+  // merely because another message arrives.
+  if (run?.localOwnerId && from.info.role === 'prime') {
+    for (const agent of reserved) {
+      const fresh = new Set(planned.filter(row => row.to === agent).map(row => row.message));
+      const waiting = agent.queue.filter(message => message.ackedAt === null && !message.offeredViaRevival);
+      if (waiting.length > 0 && waiting.every(message => fresh.has(message) &&
+          message.offeredAt === null && message.offers === 0) &&
+          waiting.reduce((sum, message) => sum + message.text.length, 0) <= MAX_INBOX_OFFER_CHARS) {
+        agent.info.nativeReconnectWake = { state: 'armed', messageIds: waiting.map(message => message.id) };
+      }
+    }
+  }
   changed();
   const messages = planned.map(({ message }) => ({ ...message }));
   let settled = false;
@@ -3787,6 +3801,9 @@ export function claimWorkerRevival(id: string, conversationId: string, runId?: s
   const agent = run?.agents.get(id);
   if (!agent || agent.info.state !== 'waking' || agent.info.conversationId !== conversationId) return false;
   if (!agent.info.revivable) return true;
+  // Redeem is the durable point of no replay. Even a lost send receipt
+  // must never grant the reconnect sweep permission to type again.
+  delete agent.info.nativeReconnectWake;
   agent.info.revivable = false;
   changed('critical');
   return true;
@@ -3883,7 +3900,7 @@ function planRevivalText(agent: Agent): { text: string; messageIds: string[] } {
 
 type WorkerAssignment = Pick<
   AgentInfo,
-  'label' | 'task' | 'result' | 'silenceParked' | 'silenceRecoveryTurnId' | 'silenceRecoveryRequestOriginMax'
+  'label' | 'task' | 'result' | 'silenceParked' | 'silenceRecoveryTurnId' | 'silenceRecoveryRequestOriginMax' | 'nativeReconnectWake'
 >;
 
 /**
@@ -3901,8 +3918,12 @@ function beginRevival(agent: Agent, label?: string): WorkerAssignment {
     result: agent.info.result,
     silenceParked: agent.info.silenceParked,
     silenceRecoveryTurnId: agent.info.silenceRecoveryTurnId,
-    silenceRecoveryRequestOriginMax: agent.info.silenceRecoveryRequestOriginMax
+    silenceRecoveryRequestOriginMax: agent.info.silenceRecoveryRequestOriginMax,
+    nativeReconnectWake: agent.info.nativeReconnectWake
   };
+  // An admitted retry spends its marker before the browser sees a command.
+  // Only a new, independently accepted batch can arm another retry.
+  delete agent.info.nativeReconnectWake;
   // The prime explicitly names new work; an omitted label preserves the existing name.
   // An old report must not masquerade as the result of the waking assignment. Keep that
   // report in the prime's existing inbox/history; status carries only a bounded task preview.
@@ -3999,6 +4020,60 @@ export function stageQueuedWorkerRevivals(ids: readonly string[], runId?: string
       changed();
     }
   };
+}
+
+function exactNativeReconnectBatch(agent: Agent, state: 'armed' | 'ready'): boolean {
+  const marker = agent.info.nativeReconnectWake;
+  if (marker?.state !== state || !Array.isArray(marker.messageIds) || marker.messageIds.length === 0 ||
+      marker.messageIds.length > MAX_BATCH_MESSAGES || new Set(marker.messageIds).size !== marker.messageIds.length)
+    return false;
+  const waiting = agent.queue.filter(message => message.ackedAt === null && !message.offeredViaRevival);
+  return waiting.length === marker.messageIds.length &&
+    waiting.every((message, index) => message.id === marker.messageIds[index] &&
+      message.from === PRIME_ID && message.offeredAt === null && message.offers === 0 &&
+      !unpublishedMessages.has(message)) &&
+    planRevivalText(agent).messageIds.join(' ') === marker.messageIds.join(' ');
+}
+
+/**
+ * Reuse the native broker's existing inbox, slot reservation and durable
+ * revival barrier. No new messages, queue, owner or task. Select at most one
+ * batch per maintenance pass; never infer authority from a model report.
+ */
+export function stageNativeReconnectRevival(allowChat: (conversationId: string) => boolean):
+  (ReturnType<typeof stageQueuedWorkerRevivals> & { runId: string }) | null {
+  const config = getConfig();
+  if (!config.multiAgent.enabled || !config.controlApi.enabled || !config.controlApi.allowActions ||
+      globalFreeWorkerSlots() <= 0) return null;
+  const profile = config.tunnel.profileId ?? 'default';
+  for (const owner of [...runs.values(), ...dormantRuns.values()]) {
+    if (!owner.localOwnerId || owner.transfer || owner.setupProfileId !== profile) continue;
+    for (const agent of owner.agents.values()) {
+      const info = agent.info;
+      if (info.role !== 'worker' || info.state !== 'sleeping' || !info.revivable ||
+          !info.conversationId || ceilingCrossed(info) || !exactNativeReconnectBatch(agent, 'ready') ||
+          !allowChat(info.conversationId)) continue;
+      const active = [...runs.values()].find(run => run === owner);
+      if (active && (activeSpawnStages.has(active) || freeWorkerSlots(active.runId) <= 0)) continue;
+      if (activeFinishStages.has(agent) || workerSlotsRefusal(null,
+          [workerSlotKey(active?.runId ?? info.runId ?? familyKey(owner), info.id)])) continue;
+      const run = active ?? reactivateDormantRun(owner as DormantRun);
+      if (!run) continue;
+      const staged = stageQueuedWorkerRevivals([info.id], run.runId);
+      if (!staged.waking.length) {
+        if (!active) parkRun(run, 'native reconnect admission was unavailable');
+        continue;
+      }
+      return {
+        ...staged, runId: run.runId,
+        rollback: () => {
+          staged.rollback();
+          if (!active && runs.get(run.runId) === run) parkRun(run, 'native reconnect reservation rolled back');
+        }
+      };
+    }
+  }
+  return null;
 }
 
 /**
@@ -4153,7 +4228,9 @@ const transientWakeRetries = new Map<string, number>();
  * moment ago — so it returns to `sleeping` and the prime can try again. The prime is told,
  * because it is holding a message it believes was delivered.
  */
-export function failWorkerRevival(id: string, why: string, runId?: string, options: { transient?: boolean } = {}): AgentMessage | null {
+export function failWorkerRevival(id: string, why: string, runId?: string, options: {
+  transient?: boolean; unclaimedNativeWake?: { conversationId: string; wake: string }
+} = {}): AgentMessage | null {
   const run = scopedRun(runId);
   const agent = run?.agents.get(id);
   if (!agent || agent.info.state !== 'waking') return null;
@@ -4174,8 +4251,18 @@ export function failWorkerRevival(id: string, why: string, runId?: string, optio
     }
     transientWakeRetries.delete(chat);
   }
-  const strikes = (consecutiveWakeFailures.get(chat) ?? 0) + 1;
-  consecutiveWakeFailures.set(chat, strikes);
+  // Only the native command broker can certify that its exact transport
+  // expired before redeem. An unknown/claimed/legacy failure never arms this.
+  const unclaimed = options.unclaimedNativeWake;
+  const retryNative = Boolean(run?.localOwnerId && agent.info.revivable &&
+    unclaimed?.conversationId === agent.info.conversationId &&
+    exactNativeReconnectBatch(agent, 'armed') &&
+    unclaimed?.wake === agent.info.nativeReconnectWake?.messageIds.join(' '));
+  if (retryNative && agent.info.nativeReconnectWake) {
+    agent.info.nativeReconnectWake = { ...agent.info.nativeReconnectWake, state: 'ready' };
+  } else delete agent.info.nativeReconnectWake;
+  const strikes = retryNative ? 0 : (consecutiveWakeFailures.get(chat) ?? 0) + 1;
+  if (!retryNative) consecutiveWakeFailures.set(chat, strikes);
   if (strikes >= WAKE_FAILURES_BEFORE_GIVING_UP && !ceilingCrossed(agent.info)) {
     // The second failed wake with nothing heard from the chat in between is the verdict on the
     // chat, not on the browser. On 2026-09-03 worker-7's ChatGPT conversation answered every
@@ -5833,6 +5920,14 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number)
     const agent: Agent = {
       info: {
         ...entry.info,
+        nativeReconnectWake:
+          (entry.info.nativeReconnectWake?.state === 'armed' || entry.info.nativeReconnectWake?.state === 'ready') &&
+          Array.isArray(entry.info.nativeReconnectWake.messageIds) &&
+          entry.info.nativeReconnectWake.messageIds.length > 0 &&
+          entry.info.nativeReconnectWake.messageIds.length <= MAX_BATCH_MESSAGES &&
+          entry.info.nativeReconnectWake.messageIds.every(id => typeof id === 'string' && /^[0-9a-f]{8}$/.test(id))
+            ? { ...entry.info.nativeReconnectWake, messageIds: [...entry.info.nativeReconnectWake.messageIds] }
+            : undefined,
         workerAllocationRunId: allocation,
         managedWorktree: entry.info.managedWorktree === true,
         managedWorktreeCleaned: entry.info.managedWorktree === true && cleanupAcknowledged(entry.info),

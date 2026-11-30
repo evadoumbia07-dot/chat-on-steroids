@@ -92,6 +92,7 @@ const {
   restoreSwarm,
   sendMessage,
   stageQueuedWorkerRevivals,
+  stageNativeReconnectRevival,
   stageFinishAgent,
   stageWorkerConversationFinish,
   stageMessages,
@@ -234,6 +235,98 @@ function startWorker(id: string, conversationId = `c-${id}`): { caller: Caller }
 function fillContext(conversationId: string): void {
   noteAgentContextTokens(conversationId, WORKER_CONTEXT_CEILING_TOKENS);
 }
+
+describe('native reconnect preserves the original accepted inbox', () => {
+  const native: Caller = { conversationId: null, localOwnerId: '11111111-1111-4111-8111-111111111111', setupProfileId: 'default' };
+  let savedControl: typeof getConfig extends () => infer C ? C extends { controlApi: infer A } ? A : never : never;
+  beforeEach(() => {
+    savedControl = { ...getConfig().controlApi };
+    getConfig().controlApi.enabled = true;
+    getConfig().controlApi.allowActions = true;
+  });
+  afterEach(() => {
+    Object.assign(getConfig().controlApi, savedControl);
+  });
+  function prepare(caller: Caller = native) {
+    startSwarm(1, caller);
+    const worker = startWorker('worker-1');
+    finishAgent(worker.caller, 'first task complete');
+    const staged = stageMessages(caller, [{ to: 'worker-1', text: 'one accepted child report' }]);
+    staged.commit();
+    const revival = pendingWorkerRevivals()[0]!;
+    return { staged, revival, proof: { conversationId: revival.conversationId, wake: revival.messageIds.join(' ') } };
+  }
+  it('recovers a never-claimed native batch after parking and restart without adding a message', () => {
+    const { staged, revival, proof } = prepare();
+    failWorkerRevival('worker-1', 'unclaimed deadline', revival.runId, { unclaimedNativeWake: proof });
+    expect(releaseQuiescentRun({}, revival.runId)).toBe(true);
+    const saved = structuredClone(snapshotSwarm());
+    resetAgentsForTests();
+    restoreSwarm(saved);
+    expect(stageNativeReconnectRevival(() => false)).toBeNull();
+    const recovered = stageNativeReconnectRevival(() => true)!;
+    expect(recovered.waking).toEqual(['worker-1']);
+    expect(recovered.runId).not.toBe(revival.runId);
+    const next = pendingWorkerRevivals()[0]!;
+    expect(next.conversationId).toBe(revival.conversationId);
+    expect(next.messageIds).toEqual(staged.messages.map(message => message.id));
+    expect(next.text).toBe(revival.text);
+    recovered.commit();
+    expect(stageNativeReconnectRevival(() => true)).toBeNull();
+    failWorkerRevival('worker-1', 'second timeout', recovered.runId, { unclaimedNativeWake: proof });
+    releaseQuiescentRun({}, recovered.runId);
+    expect(stageNativeReconnectRevival(() => true)).toBeNull();
+  });
+  it('does not retype a claimed command or a failed claim whose outcome is unknown', () => {
+    const { revival, proof } = prepare();
+    expect(claimWorkerRevival('worker-1', revival.conversationId, revival.runId)).toBe(true);
+    failWorkerRevival('worker-1', 'unknown send result', revival.runId, { unclaimedNativeWake: proof });
+    releaseQuiescentRun({}, revival.runId);
+    expect(stageNativeReconnectRevival(() => true)).toBeNull();
+  });
+  it('does not auto-resume a regular chat owner or a mismatched batch', () => {
+    const { revival, proof } = prepare(prime);
+    failWorkerRevival('worker-1', 'unclaimed', revival.runId, { unclaimedNativeWake: proof });
+    releaseQuiescentRun({}, revival.runId);
+    expect(stageNativeReconnectRevival(() => true)).toBeNull();
+  });
+  it('rejects an incorrect proof even for a native owner', () => {
+    const { revival, proof } = prepare();
+    failWorkerRevival('worker-1', 'unclaimed', revival.runId, { unclaimedNativeWake: { ...proof, wake: 'different-message' } });
+    releaseQuiescentRun({}, revival.runId);
+    expect(stageNativeReconnectRevival(() => true)).toBeNull();
+  });
+  it('preserves the queued work when native actions are disabled or its connection profile changed', () => {
+    const { revival, proof } = prepare();
+    failWorkerRevival('worker-1', 'unclaimed', revival.runId, { unclaimedNativeWake: proof });
+    releaseQuiescentRun({}, revival.runId);
+    getConfig().controlApi.allowActions = false;
+    expect(stageNativeReconnectRevival(() => true)).toBeNull();
+    getConfig().controlApi.allowActions = true;
+    const previous = getConfig().tunnel.profileId;
+    try {
+      getConfig().tunnel.profileId = 'different-profile';
+      expect(stageNativeReconnectRevival(() => true)).toBeNull();
+    } finally {
+      getConfig().tunnel.profileId = previous;
+    }
+    const recovered = stageNativeReconnectRevival(() => true)!;
+    expect(recovered.waking).toEqual(['worker-1']);
+    recovered.rollback();
+  });
+  it('rolls back a failed durable reservation and preserves the exact original message IDs', () => {
+    const { revival, proof } = prepare();
+    failWorkerRevival('worker-1', 'unclaimed', revival.runId, { unclaimedNativeWake: proof });
+    releaseQuiescentRun({}, revival.runId);
+    const first = stageNativeReconnectRevival(() => true)!;
+    expect(first.waking).toEqual(['worker-1']);
+    first.rollback();
+    const second = stageNativeReconnectRevival(() => true)!;
+    expect(second.waking).toEqual(['worker-1']);
+    expect(pendingWorkerRevivals()[0]?.messageIds).toEqual(revival.messageIds);
+    second.rollback();
+  });
+});
 
 describe('exact worker prime provenance', () => {
   it('keeps the same exact prime through active, sleeping and dormant worker states', () => {

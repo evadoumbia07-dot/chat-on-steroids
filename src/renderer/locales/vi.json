@@ -2408,6 +2408,8 @@
   "Create an AGENTS.md for this project. Read the project first, then describe how it is built, tested and run, how it is laid out, and the conventions a coding agent should follow. Keep it short and accurate.": "Hãy tạo một AGENTS.md cho dự án này. Đọc dự án trước, rồi mô tả cách xây dựng, kiểm thử và chạy, cách tổ chức và các quy ước mà một tác tử lập trình cần tuân theo. Ngắn gọn và chính xác.",
   "Archive worker chats in ChatGPT when their task is done": "Lưu trữ chat của worker trong ChatGPT khi xong nhiệm vụ",
   "Goal paused": "Goal đã tạm dừng",
+  "Loop paused": "Loop đã tạm dừng",
+  "The same final answer was recorded in three automatic rounds. Check the blocker before resuming.": "Cùng một câu trả lời cuối cùng được ghi nhận trong ba lượt tự động. Hãy kiểm tra trở ngại trước khi tiếp tục.",
   "ChatGPT gave the same answer three times in a row, so Goal stopped asking. Open the chat to continue.": "ChatGPT đã trả lời giống hệt nhau ba lần liên tiếp, nên Goal ngừng hỏi tiếp. Mở cuộc trò chuyện để tiếp tục.",
   "Keep awake while a chat works": "Giữ thức khi một cuộc trò chuyện đang làm việc",
   "Stops the computer from going to sleep, so long runs keep going. Some Windows laptops still sleep once the screen turns off; for those, choose “The computer and screen”.": "Ngăn máy tính chuyển sang chế độ ngủ để các lần chạy dài tiếp tục. Một số laptop Windows vẫn ngủ khi màn hình tắt; với những máy đó, hãy chọn “Máy tính và màn hình”.",

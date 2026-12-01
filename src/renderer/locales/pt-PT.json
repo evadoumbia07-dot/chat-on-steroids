@@ -2480,6 +2480,8 @@
   "Create an AGENTS.md for this project. Read the project first, then describe how it is built, tested and run, how it is laid out, and the conventions a coding agent should follow. Keep it short and accurate.": "Cria um AGENTS.md para este projeto. Lê primeiro o projeto e depois descreve como é compilado, testado e executado, como está organizado e as convenções que um agente de programação deve seguir. Mantém-no breve e exato.",
   "Archive worker chats in ChatGPT when their task is done": "Arquivar os chats dos workers no ChatGPT quando a tarefa terminar",
   "Goal paused": "Goal em pausa",
+  "Loop paused": "Loop em pausa",
+  "The same final answer was recorded in three automatic rounds. Check the blocker before resuming.": "A mesma resposta final foi registada em três rondas automáticas. Verifique o bloqueio antes de retomar.",
   "ChatGPT gave the same answer three times in a row, so Goal stopped asking. Open the chat to continue.": "O ChatGPT deu a mesma resposta três vezes seguidas, por isso o Goal deixou de perguntar. Abra o chat para continuar.",
   "Keep awake while a chat works": "Manter ativo enquanto um chat trabalha",
   "Stops the computer from going to sleep, so long runs keep going. Some Windows laptops still sleep once the screen turns off; for those, choose “The computer and screen”.": "Impede que o computador entre em suspensão, para que execuções longas continuem. Alguns portáteis com Windows suspendem mesmo assim quando o ecrã se desliga; para esses, escolha «O computador e o ecrã».",

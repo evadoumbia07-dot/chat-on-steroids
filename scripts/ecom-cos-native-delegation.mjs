@@ -45,6 +45,8 @@ export async function readNativeCosDelegationRequests({
     expectedRunId:familyId,readFile:pinnedRead,request});
   if(status.familyDirectory?.selectedFamilyId!==familyId ||
      status.familyDirectory?.selectionRequired) fail('COS_DELEGATION_FAMILY_UNVERIFIED');
+  const selected=status.familyDirectory.families.find(f=>f.familyId===familyId);
+  if(!selected)fail('COS_DELEGATION_FAMILY_UNVERIFIED');
   const r=await request('http://127.0.0.1:'+endpoint.port+'/v1/workers/'+localOwnerId+'/reports?runId='+familyId,
     {method:'GET',redirect:'error',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+token}});
   if(r?.status!==200) fail('COS_DELEGATION_REPORTS_UNAVAILABLE');
@@ -54,13 +56,36 @@ export async function readNativeCosDelegationRequests({
     fail('COS_DELEGATION_INCARNATION_CHANGED');
   const b=reports?.nativeBroker;
   if(b?.source!=='chat-on-steroids-native-broker' || b.localOwnerId!==localOwnerId ||
-     b.missionAck!==false || ![familyId,status.runId].includes(b.runId) ||
+     b.missionAck!==false || ![familyId,status.runId,selected.runId].includes(b.runId) ||
      !Array.isArray(reports.messages) || reports.messages.length>200)
     fail('COS_DELEGATION_REPORT_PROVENANCE_INVALID');
+  // A parked family's report carries the real execution incarnation, not
+  // the stable family address. For older incarnations, require the native
+  // broker itself to resolve the exact alias to this same owner and family.
+  const verifiedRuns=new Map([[familyId,true],[selected.runId,true]]);
+  let historicalReads=0;
+  const sameFamilyRun=async runId=>{
+    if(!UUID.test(runId??''))return false;
+    if(verifiedRuns.has(runId))return verifiedRuns.get(runId);
+    if(++historicalReads>16)fail('COS_DELEGATION_ALIAS_READ_LIMIT');
+    const alias=await request('http://127.0.0.1:'+endpoint.port+'/v1/workers/'+localOwnerId+'?runId='+runId,
+      {method:'GET',redirect:'error',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+token}});
+    if(alias?.status===404){verifiedRuns.set(runId,false);return false;}
+    if(alias?.status!==200)fail('COS_DELEGATION_ALIAS_UNAVAILABLE');
+    const a=await alias.json(), ab=a?.nativeBroker, directory=a?.familyDirectory;
+    const resolved=directory?.families?.find(f=>f.familyId===familyId);
+    const ok=ab?.source==='chat-on-steroids-native-broker'&&ab.localOwnerId===localOwnerId&&
+      ab.missionAck===false&&directory?.selectedFamilyId===familyId&&directory.selectionRequired===false&&
+      resolved?.runId===selected.runId&&resolved.running===selected.running&&
+      [runId,familyId,selected.runId].includes(ab.runId)&&
+      a.runId===(selected.running?selected.runId:null);
+    verifiedRuns.set(runId,ok);
+    return ok;
+  };
   const seen=new Set(), proposals=[];
   for(const row of reports.messages) {
     if(typeof row?.text!=='string' || !row.text.startsWith(PREFIX)) continue;
-    if(!MESSAGE.test(row.id??'') || seen.has(row.id) || row.runId!==familyId ||
+    if(!MESSAGE.test(row.id??'') || seen.has(row.id) ||
        !WORKER.test(row.from??'') || !status.workers.some(w=>w.id===row.from &&
           ['active','sleeping'].includes(w.state))) continue;
     seen.add(row.id);
@@ -71,11 +96,15 @@ export async function readNativeCosDelegationRequests({
        Object.keys(data).sort().join(',')!=='label,task' ||
        typeof data.label!=='string' || !data.label.trim() || data.label.length>60 ||
        typeof data.task!=='string' || !data.task.trim() || data.task.length>3500) continue;
+    if(!await sameFamilyRun(row.runId))continue;
     const proposal={localOwnerId,familyId,parentWorkerId:row.from,reportId:row.id,
       child:{label:data.label.trim(),task:data.task.trim()}};
     proposals.push({...proposal,proposalDigest:digest(proposal),state:'PROPOSED',
       requiresCanonicalApproval:true,dispatched:false,canonicalMissionAck:false});
   }
+  const final=incarnation();
+  if(final.endpoint.pid!==endpoint.pid||final.endpoint.port!==endpoint.port||final.token!==token)
+    fail('COS_DELEGATION_INCARNATION_CHANGED');
   return {source:'authenticated-native-owner-report-inbox',localOwnerId,familyId,
     proposals,canonicalMissionAck:false,dispatched:false};
 }

@@ -1096,6 +1096,9 @@ export interface AgentInfo {
    * may be revived; it only makes a retry of that exact browser ACK idempotent.
    */
   lastRevivalCommandId?: string | null;
+  /** One broker-owned retry of a newly accepted native inbox batch that a
+   * browser demonstrably never claimed. Never authorizes a second Send. */
+  nativeReconnectWake?: { state: 'armed' | 'ready'; messageIds: string[] };
   /**
    * When this agent last stopped working without ending, or null.
    *

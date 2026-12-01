@@ -215,6 +215,7 @@ import { ownCoreHint,
   occupiesSlot,
   sleepWorker,
   stageQueuedWorkerRevivals,
+  stageNativeReconnectRevival,
   swarmState,
   swarmTransferActive,
   noteAgentAlive,
@@ -6514,6 +6515,36 @@ async function wakeQueuedStoppedWorkers(ids: readonly string[], runId: string): 
   }
 }
 
+/** A native reconnect is a pickup of already accepted broker work, not a new
+ * message. The ordinary reservation + fsync + revival path remains the sole
+ * writer. The existing maintenance sweep is the retry clock. */
+async function wakeNativeReconnectBatch(): Promise<boolean> {
+  if (!browserWakeConnected() || bridgeRecovering || !bridgeDesiredRunning ||
+      bridgeShutdownRequested || commandRetirementsAwaitingBroker.size > 0 ||
+      commandWrites.size > 0 || observationWritesInFlight > 0) return false;
+  const staged = stageNativeReconnectRevival(id => !isChatBlocked(id) &&
+    !stopRequestedFor(id) && runningToolProgress(id) === null &&
+    !approvalCardWaiting(id, Date.now()) &&
+    !liveConversations().some(entry => entry.conversationId === id && entry.generating));
+  if (!staged) return false;
+  try {
+    if (!(await persistCriticalSwarmNow())) {
+      staged.rollback();
+      return false;
+    }
+    staged.commit();
+    // A shutdown may have happened during persistence. The durable waking
+    // row is then still owned by the existing startup restoration path.
+    if (bridgeDesiredRunning && !bridgeShutdownRequested && !bridgeRecovering)
+      requestWorkerRevivals(staged.waking, staged.runId);
+    return true;
+  } catch (error) {
+    staged.rollback();
+    logWarn(`native reconnect reservation deferred: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
+}
+
 /**
  * Durable proof that one bound ChatGPT conversation has been inactive long enough to treat
  * as orphaned. Silence by itself is never enough: a still-open turn fails this check even if
@@ -6597,6 +6628,7 @@ export async function sweepStaleSwarm(now = Date.now()): Promise<boolean> {
       if (swarmTransferActive(runId)) continue;
       brokerChanged = await sweepOwnedSwarm(runId, now) || brokerChanged;
     }
+    brokerChanged = await wakeNativeReconnectBatch() || brokerChanged;
   }
   const silent = await inspectSilentChats(now);
   // An unfinished source files Continue; only a canonical final files Goal/Loop.
@@ -6876,6 +6908,10 @@ function attachBridgeWake(instance: http.Server): void {
       return !!stored && stored !== BROWSER_DISCONNECTED && safeEqual(candidate, stored);
     }, () => {
       changed();
+      if (server === instance && browserWakeConnected() && bridgeDesiredRunning &&
+          !bridgeShutdownRequested && !bridgeRecovering) {
+        void runStaleSwarmSweep().catch((err: Error) => logWarn(`native reconnect sweep failed: ${err.message}`));
+      }
       // A companion can reconnect without any ChatGPT tab. Its authenticated wake
       // channel is sufficient to end the cold-launch wait. Never reset a spent lease
       // or reopen a claimed command: the ordinary durable delivery pump owns admission.
@@ -12597,7 +12633,8 @@ function expire(command: Command): void {
   // A page that claimed its worker and reported no failure may still have sent its task: its
   // reports can be minutes late on a starved machine (#1086). Its late receipt is adopted.
   drop(command, commandExpiryReason(command), {
-    startTimedOut: spec.type === 'worker' && command.owner !== null && !command.lastError
+    startTimedOut: spec.type === 'worker' && command.owner !== null && !command.lastError,
+    nativeUnclaimedExpiry: spec.type === 'revive'
   });
   deliver();
 }
@@ -12792,7 +12829,7 @@ function describe(command: Command, client: string | null, claimedSummary?: stri
   };
 }
 
-function drop(command: Command, why: string, options: { startTimedOut?: boolean } = {}): boolean {
+function drop(command: Command, why: string, options: { startTimedOut?: boolean; nativeUnclaimedExpiry?: boolean } = {}): boolean {
   if (!commands.includes(command)) return false;
   const automaticEntry = command.spec.type === 'resume' ? continuationByToken(command.spec.token) : null;
   const automaticResume =
@@ -12851,7 +12888,14 @@ function drop(command: Command, why: string, options: { startTimedOut?: boolean 
   // A revival that never happened is not a worker that failed. Nothing was typed into its
   // chat, so it goes back to sleeping with its inbox intact and its slot released, and the
   // prime is told the message it sent is still waiting to be delivered.
-  if (command.spec.type === 'revive') failWorkerRevival(command.spec.agent, why, command.spec.runId);
+  if (command.spec.type === 'revive') {
+    const spec = command.spec;
+    const unclaimedNativeWake = options.nativeUnclaimedExpiry && command.claimedAt === null &&
+      command.owner === null && !command.lastError && !isChatBlocked(spec.conversationId) &&
+      !stopRequestedFor(spec.conversationId)
+      ? { conversationId: spec.conversationId, wake: spec.wake } : undefined;
+    failWorkerRevival(spec.agent, why, spec.runId, { unclaimedNativeWake });
+  }
   logWarn(`bridge: gave up on ${specKey(command.spec)} — ${why}`);
   changed();
   persistCommands();
@@ -12922,7 +12966,8 @@ function tidyCommands(): void {
       : !automaticResume && now - command.createdAt > COMMAND_TTL_MS;
     if (stale) {
       drop(command, command.spec.type === 'revive' ? commandExpiryReason(command)
-        : 'it has been waiting too long to still be what the user expects');
+        : 'it has been waiting too long to still be what the user expects',
+        { nativeUnclaimedExpiry: command.spec.type === 'revive' });
     }
   }
 }
@@ -13115,6 +13160,7 @@ interface CommandRestorePlan {
   expiredRevivals: Array<{
     id: string;
     spec: Extract<CommandSpec, { type: 'revive' }>;
+    neverClaimed: boolean;
   }>;
   /** Resume tokens discovered in the durable command file, published only with the plan. */
   resumeTokens: Array<{ sessionId: string; token: string }>;
@@ -13279,6 +13325,7 @@ function planCommandRestore(
   const expiredRevivals: Array<{
     id: string;
     spec: Extract<CommandSpec, { type: 'revive' }>;
+    neverClaimed: boolean;
   }> = [];
   const resumeTokens: Array<{ sessionId: string; token: string }> = plannedCommands
     .filter(
@@ -13325,7 +13372,9 @@ function planCommandRestore(
       ? now - createdAt >= REVIVAL_ACTIVITY_MS
       : now - createdAt > COMMAND_TTL_MS;
     if (stale) {
-      if (spec.type === 'revive') expiredRevivals.push({ id: raw.id!, spec });
+      if (spec.type === 'revive') expiredRevivals.push({ id: raw.id!, spec,
+        neverClaimed: version === 4 && raw.phase === 'queued' && raw.claimedAt === null &&
+          raw.owner === null && raw.lastError === null });
       continue;
     }
 
@@ -13355,7 +13404,8 @@ function planCommandRestore(
   const expiredRetainedRevivalIds = new Set<string>();
   for (const command of plannedCommands) {
     if (command.spec.type !== 'revive' || now < revivalDeadlineAt(command)) continue;
-    expiredRevivals.push({ id: command.id, spec: command.spec });
+    expiredRevivals.push({ id: command.id, spec: command.spec,
+      neverClaimed: command.claimedAt === null && command.owner === null && !command.lastError });
     expiredRetainedRevivalIds.add(command.id);
   }
   const commandsAfterExpiredRevival = plannedCommands.filter(
@@ -13407,7 +13457,11 @@ export async function restoreCommands(): Promise<void> {
         (entry) => entry.id === revive.agent && entry.conversationId === revive.conversationId && entry.runId === revive.runId
       );
       if (!owed) continue;
-      failWorkerRevival(revive.agent, 'its durable revival expired while the app was not running', revive.runId);
+      failWorkerRevival(revive.agent, 'its durable revival expired while the app was not running', revive.runId, {
+        unclaimedNativeWake: expired.neverClaimed && !isChatBlocked(revive.conversationId) &&
+          !stopRequestedFor(revive.conversationId)
+          ? { conversationId: revive.conversationId, wake: revive.wake } : undefined
+      });
     }
 
     if (brokerRelevant) {

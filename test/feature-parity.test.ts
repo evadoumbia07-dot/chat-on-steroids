@@ -23,6 +23,8 @@ describe('portable browser-backed feature parity', () => {
         enabled: true,
         maxWorkers: 2,
         globalMaxWorkers: 0,
+        hostMemoryGuard: false,
+        hostCpuGuard: false,
         chatsAtOnce: 0,
         allowUnattributedCalls: true,
         strictChatAllowlist: false,

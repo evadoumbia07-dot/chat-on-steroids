@@ -1,5 +1,6 @@
 import type { EcomAdmissionSource } from '../ecom-os-admission-adapter.js';
 import { toolDeclaration } from './tool-declarations.js';
+import { resolveAgentCallOrigin } from './agent-call-origin.js';
 import { registerPlanTool } from './plan-tool.js';
 import { registerUserRequestTools } from './user-request-tools.js';
 import { goalWorkerChat, imageExportCapable } from '../bridge.js';
@@ -1257,9 +1258,10 @@ export function registerCoreTools(reg: SurfaceRegistrar, trustedEcomAdmission?: 
  * One tool, four actions, registered only while multi-agent mode is on. Fresh installs enable
  * it; existing configs keep their stored choice, so a user who has it off never sees this schema.
  *
- * Caller identity comes from transport/page evidence, never model arguments. When permitted,
- * an unresolved request can own a provisional prime family. The same broker later attaches it
- * to the real session's frontend, preserving every worker and any existing fleets. Workers
+ * Caller identity comes from transport/page evidence, never model arguments. New MCP families
+ * require exact chat proof; existing request-owned families remain reachable and can attach
+ * to the real session when exact evidence arrives. Trusted local controllers use the existing
+ * authenticated native owner API rather than transient MCP identity. Workers
  * retain their app-proven conversation binding. run_id selects an owned family, not a role.
  *
  * Every result here also carries `structuredContent`. The text half is what the model should
@@ -1385,10 +1387,18 @@ function registerAgentsTool(reg: SurfaceRegistrar, trustedEcomAdmission?: (calle
 
         if (input.action === 'spawn') {
           if (!input.workers) return fail('agents action=spawn requires workers.');
-          // Reserve under exact chat proof or the permitted transport request, atomically.
-          // The request remains the reachable prime before browser attachment; later proof
-          // changes its frontend projection without recreating workers or replaying spawn.
+          // Prefer the exact proof before admitting any new MCP family. Existing
+          // request-owned families retain their original ownership until proven attached.
           const spawnCaller = await callerNow(startedAt, { exact: true, runId: input.run_id });
+          // Do not create a new orphan prime on an MCP request whose transport
+          // ID may change on the next call (mobile/external clients). Existing
+          // request-owned families remain reachable by their original request;
+          // the broker's exact late-proof reconciliation remains unchanged.
+          // A trusted headless ECOM OS owner instead uses the existing
+          // authenticated local worker API, with the canonical owner/lease.
+          if (isRequestOnlyCaller(spawnCaller) && agentFamiliesForCaller(spawnCaller).length === 0) {
+            return failIdentity(new NoChatError().message);
+          }
           // A stale managed worker whose family and ordinary retired-worker TTL have expired
           // must not bootstrap a new prime family to regain local mutation authority. Session
           // origin and durable managed tombstones are denial-only, not adoption credentials.
@@ -1591,7 +1601,7 @@ function registerAgentsTool(reg: SurfaceRegistrar, trustedEcomAdmission?: (calle
           ? `\n\nYour worker families: ${families.map(family => `${family.run_id} (${family.running ? 'active' : 'retained'})`).join(', ')}. Use run_id to select a family; worker names are local to that family.`
           : '';
         // Without a chat, an empty answer would send the caller to spawn a run it could never reach (#1841).
-        if (!me && !families.length && isRequestOnlyCaller(caller)) throw new NoChatError();
+        if (!me && !families.length && isRequestOnlyCaller(caller)) return failIdentity(new NoChatError().message);
         if (!me) return {
           content: [{ type: 'text' as const, text: families.length
             ? `Select one of your worker families with run_id.${familyNotice}`
@@ -1712,16 +1722,16 @@ async function callerNow(startedAt: number, options: { exact?: boolean; runId?: 
   // declined and asked again on the next tool call.
   const window = base.requestId ? (options.exact ? SPAWN_EVIDENCE_MS : IDENTITY_EVIDENCE_MS) : PRIME_EVIDENCE_MS;
   const allowRequest = Boolean(base.requestId && (currentCall()?.allowUnattributed ?? getConfig().multiAgent.allowUnattributedCalls));
-  const requestOwnsTarget = !options.member || agentFamiliesForCaller(base).length > 0;
-  const resolved =
-    base.conversationId ??
-    requestCorrelation(base.requestId)?.conversationId ??
-    (allowRequest && requestOwnsTarget ? null : await awaitFreshCallOrigin('agents', startedAt, window, {
-      ...options,
-      // ChatGPT's own id for this request, when it sent one. It names the conversation
-      // outright, so two workers calling at the same moment are no longer a hard case.
-      requestId: base.requestId
-    }));
+  const resolved = await resolveAgentCallOrigin({
+    conversationId: base.conversationId,
+    requestId: base.requestId,
+    allowRequest,
+    exactCorrelation: requestId => requestCorrelation(requestId)?.conversationId ?? null,
+    ownsExistingFamily: () => agentFamiliesForCaller(base).length > 0,
+    awaitExactEvidence: () => awaitFreshCallOrigin('agents', startedAt, window, {
+      ...options, requestId: base.requestId
+    })
+  });
   const caller: Caller = {
     ...base,
     conversationId: resolved,

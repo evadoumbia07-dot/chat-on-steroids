@@ -56,6 +56,7 @@ import { noteToolCall, toolOutcome } from '../diagnostics-facts.js';
 import {
   AgentError,
   IdentityLostError,
+  NoChatError,
   currentRunId,
   acknowledgeOffersForCaller,
   currentRunForCaller,
@@ -414,7 +415,7 @@ export async function guard(name: string, fn: () => Promise<ToolResult>): Promis
       noteOutcomeSafely('tool_internal_error');
       logWarn(`tool ${name} failed in ${elapsed} ms: ${message}`);
     }
-    return err instanceof IdentityLostError ? failIdentity(message) : fail(message);
+    return err instanceof IdentityLostError || err instanceof NoChatError ? failIdentity(message) : fail(message);
   }
 }
 

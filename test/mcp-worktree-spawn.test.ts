@@ -10,7 +10,8 @@ import { onSwarmPersistNow, resetAgentsForTests, snapshotSwarm } from '../src/ma
 import { emptyEvidence, runInCallContext, type CallContext } from '../src/main/mcp/call-context.js';
 import { createRegistrar, type ToolContext, type ToolResult } from '../src/main/mcp/kernel.js';
 import { registerCoreTools } from '../src/main/mcp/tools-core.js';
-import { initSessionStore, resetSessionStoreForTests } from '../src/main/session/store.js';
+import { createSession, initSessionStore, resetSessionStoreForTests } from '../src/main/session/store.js';
+import { observeRequestCorrelation, resetCorrelationRegistryForTests } from '../src/main/session/correlation.js';
 import { resetWorkspaces, setWorkspaceFor } from '../src/main/workspace.js';
 import * as worktrees from '../src/main/worktrees/index.js';
 import { DEFAULT_CAPABILITIES } from '../src/shared/types.js';
@@ -53,6 +54,7 @@ describe('MCP worker spawn with automatic Git isolation', () => {
   beforeEach(async () => {
     resetAgentsForTests();
     resetWorkspaces();
+    resetCorrelationRegistryForTests();
     vi.restoreAllMocks();
     await fs.writeFile(path.join(repository, 'tracked.txt'), 'committed\n');
     const defaults = defaultConfig();
@@ -64,7 +66,8 @@ describe('MCP worker spawn with automatic Git isolation', () => {
     onSwarmPersistNow(async () => undefined);
   });
 
-  function spawn(workers: Array<{ task: string }>): Promise<ToolResult> {
+  type AgentInput = { action: 'spawn'; workers: Array<{ task: string }> } | { action: 'status'; run_id?: string };
+  function callAgents(input: AgentInput, identity: { conversationId: string | null; requestId: string | null } = { conversationId: primeConversation, requestId: null }): Promise<ToolResult> {
     const ctx: ToolContext = {
       roots: getConfig().roots,
       caps: { ...DEFAULT_CAPABILITIES, command: true, create: true, edit: true },
@@ -74,7 +77,7 @@ describe('MCP worker spawn with automatic Git isolation', () => {
       exposedFinishTool: false
     };
     const registrar = createRegistrar(null, ctx, 'core');
-    let handler: ((input: { action: 'spawn'; workers: Array<{ task: string }> }) => Promise<ToolResult>) | undefined;
+    let handler: ((input: AgentInput) => Promise<ToolResult>) | undefined;
     registrar.register = ((name, _config, callback) => {
       if (name === 'agents') handler = callback as typeof handler;
     }) as typeof registrar.register;
@@ -84,12 +87,64 @@ describe('MCP worker spawn with automatic Git isolation', () => {
       startedAt: Date.now(),
       transportKey: null,
       agent: null,
-      caller: { transportKey: null, requestId: null, conversationId: primeConversation, sessionId: null },
+      caller: { transportKey: null, ...identity, sessionId: null },
+      allowUnattributed: getConfig().multiAgent.allowUnattributedCalls,
       outcome: null,
       evidence: emptyEvidence()
     };
-    return runInCallContext(call, () => handler!({ action: 'spawn', workers }));
+    return runInCallContext(call, () => handler!(input));
   }
+
+  function spawn(workers: Array<{ task: string }>): Promise<ToolResult> {
+    return callAgents({ action: 'spawn', workers });
+  }
+
+  async function permitRequestOnly() {
+    const config = getConfig();
+    await saveConfig({ ...config, multiAgent: { ...config.multiAgent, allowUnattributedCalls: true } });
+  }
+
+  it('waits for delayed exact extension proof before spawning a new MCP family', async () => {
+    await permitRequestOnly();
+    const conversationId = 'late-proof-prime';
+    const session = await createSession({ conversationId });
+    const requestId = 'wfr_identity_continuity_spawn';
+    const pending = callAgents({ action: 'spawn', workers: [{ task: 'Read project' }] }, { conversationId: null, requestId });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(agents.agentFamiliesForCaller({ requestId })).toEqual([]);
+    observeRequestCorrelation({ requestId, conversationId, sessionId: session.id, messageId: 'late-spawn-proof', tool: 'agents', observedAt: Date.now() });
+    const result = await pending;
+    expect(result.isError).not.toBe(true);
+    expect(agents.agentFamiliesForCaller({ conversationId })).toHaveLength(1);
+    expect(agents.agentFamiliesForCaller({ conversationId: 'unrelated' })).toEqual([]);
+  });
+
+  it('waits for delayed exact extension proof on status and keeps the existing family', async () => {
+    await permitRequestOnly();
+    const conversationId = 'late-proof-status';
+    const session = await createSession({ conversationId });
+    const family = agents.spawn({ caller: { conversationId }, workers: [{ task: 'Original' }] });
+    const requestId = 'wfr_identity_continuity_status';
+    const pending = callAgents({ action: 'status' }, { conversationId: null, requestId });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    observeRequestCorrelation({ requestId, conversationId, sessionId: session.id, messageId: 'late-status-proof', tool: 'agents', observedAt: Date.now() });
+    const result = await pending;
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({ run_id: family.runId, self: 'prime' });
+    expect(agents.agentFamiliesForCaller({ conversationId })).toHaveLength(1);
+  });
+
+  it('does not start an unreachable MCP family for an external request without exact proof', async () => {
+    await permitRequestOnly();
+    const requestId = 'wfr_identity_continuity_external';
+    const bootstraps = vi.spyOn(agents, 'requestWorkerBootstraps');
+    const result = await callAgents({ action: 'spawn', workers: [{ task: 'Never create an orphan' }] }, { conversationId: null, requestId });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain('authenticated native worker API');
+    expect(agents.agentFamiliesForCaller({ requestId })).toEqual([]);
+    expect(bootstraps).not.toHaveBeenCalled();
+    expect(snapshotSwarm()).toBeNull();
+  });
 
   function selectedGitSource(): void {
     setWorkspaceFor(`chat:${primeConversation}`, { real: repository, virtual: '/approved/project' });

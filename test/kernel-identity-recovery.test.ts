@@ -19,7 +19,7 @@ vi.mock('../src/main/durable.js', async original => ({
 import { dispatch, fail, failIdentity, guard, ok, resetToolClock, type ToolResult } from '../src/main/mcp/kernel.js';
 import { currentCall } from '../src/main/mcp/call-context.js';
 import { withInboundRequestId } from '../src/main/mcp/inbound.js';
-import { IdentityLostError } from '../src/main/agents.js';
+import { IdentityLostError, NoChatError } from '../src/main/agents.js';
 import { observeRequestCorrelation, requestCorrelation, resetCorrelationRegistryForTests } from '../src/main/session/correlation.js';
 
 beforeEach(() => {
@@ -43,6 +43,16 @@ it('reports an actual agent identity refusal once after exact proof and records 
   expect(JSON.stringify(recovered)).toContain('Earlier agents calls were refused');
   expect(JSON.stringify(recovered)).toContain('Do not repeat completed operations');
   expect(fixture.record).toHaveBeenLastCalledWith(expect.objectContaining({ content: recovered.content }));
+  expect(notice(await invoke())).toHaveLength(0);
+});
+
+it('recovers a typed AGENTS_NO_CHAT refusal only after exact late proof', async () => {
+  const result = await dispatch('agents', {}, null, 'request-a', 'core', () =>
+    guard('agents', async () => { throw new NoChatError(); }));
+  expect(result.isError).toBe(true);
+  expect(notice(await invoke())).toHaveLength(0);
+  prove();
+  expect(notice(await invoke())).toHaveLength(1);
   expect(notice(await invoke())).toHaveLength(0);
 });
 

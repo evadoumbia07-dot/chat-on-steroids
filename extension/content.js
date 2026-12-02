@@ -4716,9 +4716,13 @@
         traceStage(call.requestId, 'confirmed');
       }
     } catch {
-      for (const call of batch) backOffRequestOwner(`${ownerConversation}\u0000${call.requestId}`);
+      // A late response from a previous document must not delay ownership proof
+      // for a newly opened instance of the same conversation.
+      if (owns()) for (const call of batch) backOffRequestOwner(`${ownerConversation}\u0000${call.requestId}`);
     } finally {
-      for (const call of batch) requestOwnersPending.delete(`${ownerConversation}\u0000${call.requestId}`);
+      // Navigation clears pending ownership state. An older in-flight handshake
+      // must not delete the new document's pending entry after A -> B -> A.
+      if (epoch === ownerEpoch) for (const call of batch) requestOwnersPending.delete(`${ownerConversation}\u0000${call.requestId}`);
     }
   }
   async function repairFiberReader() {

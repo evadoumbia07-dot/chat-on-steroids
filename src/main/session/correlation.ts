@@ -65,6 +65,11 @@ const byRequest = new Map<string, RequestCorrelation>();
 const byProviderSession = new Map<string, string | null>();
 const pendingProviderSessions = new Map<string, { requestId: string; keys: Set<string> }>();
 const uncommittedProviderRequests = new Set<string>();
+// Newly learned aliases cannot be used to admit another request before the
+// existing durable owner ledger has committed them. Native identity itself
+// remains usable throughout the write.
+const pendingNativeAliasCommits = new Map<string, Set<string>>();
+
 const MAX_PENDING_PROVIDER_REQUESTS = 2_000;
 const MAX_PROVIDER_KEYS_PER_REQUEST = 16;
 const PROVIDER_KEY = /^[a-f0-9]{64}$/;
@@ -465,6 +470,7 @@ export function requestCorrelation(requestId: string | null | undefined): Reques
 
 function indexProviderOwner(owner: RequestCorrelation): void {
   for (const key of owner.providerSessionKeys ?? []) {
+    if (pendingNativeAliasCommits.get(joinKey(owner.requestId))?.has(key)) continue;
     const previousKey = byProviderSession.get(key);
     const previous = previousKey ? byRequest.get(previousKey) : undefined;
     if (previousKey === null) continue;
@@ -498,7 +504,8 @@ export function observeProviderSessionRequest(requestId: string, providerKey: st
   const direct = byRequest.get(joinKey(requestId));
   // Native ownership is independent of provider storage. Reusing an already learned
   // key changes no bookkeeping and must not wait for another chat's durable commit.
-  if (direct && !direct.providerSessionAnchor && direct.providerSessionKeys?.includes(providerKey)) return Promise.resolve('known');
+  if (direct && !direct.providerSessionAnchor && direct.providerSessionKeys?.includes(providerKey) &&
+      !pendingNativeAliasCommits.get(joinKey(requestId))?.has(providerKey)) return Promise.resolve('known');
   const work = providerAdmission.then(() => observeProviderSessionRequestNow(requestId, providerKey));
   providerAdmission = work.catch(() => undefined);
   return work;
@@ -514,10 +521,30 @@ async function observeProviderSessionRequestNow(requestId: string, providerKey: 
   while (pendingProviderSessions.size > MAX_PENDING_PROVIDER_REQUESTS) pendingProviderSessions.delete(pendingProviderSessions.keys().next().value!);
   const direct = byRequest.get(key);
   if (direct && !direct.providerSessionAnchor) {
+    const previous = new Set(direct.providerSessionKeys ?? []);
     if (learnProviderKeys(direct)) {
-      indexProviderOwner(direct);
-      await commitRequestCorrelations();
-      publishProviderRequests(providerKey);
+      const additions = new Set(direct.providerSessionKeys?.filter(k => !previous.has(k)));
+      pendingNativeAliasCommits.set(key, additions);
+      try {
+        await commitRequestCorrelations();
+      } catch (error) {
+        // Keep the exact native owner and unrelated keys learned meanwhile.
+        // The rejected alias remains pending evidence, so a later exact call
+        // can retry the same durable binding rather than silently skip it.
+        if (byRequest.get(key) === direct) {
+          const retained = direct.providerSessionKeys?.filter(k => !additions.has(k)) ?? [];
+          if (retained.length) direct.providerSessionKeys = retained;
+          else delete direct.providerSessionKeys;
+          persist();
+        }
+        throw error;
+      } finally {
+        pendingNativeAliasCommits.delete(key);
+      }
+      if (byRequest.get(key) === direct) {
+        indexProviderOwner(direct);
+        for (const alias of additions) publishProviderRequests(alias);
+      }
     }
     return 'known';
   }
@@ -618,6 +645,7 @@ export function resetCorrelationRegistryForTests(): void {
   byProviderSession.clear();
   pendingProviderSessions.clear();
   uncommittedProviderRequests.clear();
+  pendingNativeAliasCommits.clear();
   providerAdmission = Promise.resolve();
   evidenceWindowStarts.clear();
   restored = false;

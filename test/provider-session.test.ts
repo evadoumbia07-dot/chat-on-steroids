@@ -307,3 +307,45 @@ it('drops damaged auxiliary keys while preserving the independently valid native
   expect(requestCorrelation('native-a')?.conversationId).toBe('chat-a');
   expect(await observeProviderSessionRequest('unknown', key())).toBe('unbound');
 });
+
+it('retries a failed native alias commit without losing the exact owner or trusting a hidden call', async () => {
+  const session = await prove();
+  const nativeKey = key();
+  vi.spyOn(durable, 'writeDurableNow').mockRejectedValueOnce(new Error('disk unavailable'));
+  await expect(observeProviderSessionRequest('native-a', nativeKey)).rejects.toThrow('disk unavailable');
+  expect(requestCorrelation('native-a')).toMatchObject({ conversationId: 'chat-a', sessionId: session.id });
+  expect(requestCorrelation('native-a')?.providerSessionKeys ?? []).not.toContain(nativeKey);
+  expect(await observeProviderSessionRequest('hidden-before-retry', nativeKey)).toBe('unbound');
+  expect(requestCorrelation('hidden-before-retry')).toBeNull();
+  expect(await observeProviderSessionRequest('native-a', nativeKey)).toBe('known');
+  expect(await observeProviderSessionRequest('hidden-after-retry', nativeKey)).toBe('known');
+  expect(requestCorrelation('hidden-after-retry')?.sessionId).toBe(session.id);
+  await durable.flushDurable();
+  resetCorrelationRegistryForTests();
+  await restoreRequestCorrelations();
+  expect(await observeProviderSessionRequest('hidden-after-restart', nativeKey)).toBe('known');
+  expect(requestCorrelation('hidden-after-restart')?.conversationId).toBe('chat-a');
+});
+
+it('does not publish a new native alias while its durable commit is pending', async () => {
+  await prove();
+  const write = durable.writeDurableNow;
+  let entered!: () => void, release!: () => void;
+  const paused = new Promise<void>(resolve => { entered = resolve; });
+  const resume = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(durable, 'writeDurableNow').mockImplementationOnce(async (name, value) => {
+    entered(); await resume; return write(name, value);
+  });
+  const native = observeProviderSessionRequest('native-a', key());
+  let duplicate: ReturnType<typeof observeProviderSessionRequest> | undefined;
+  try {
+    await paused;
+    let complete = false;
+    duplicate = observeProviderSessionRequest('native-a', key()).then(result => { complete = true; return result; });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(complete).toBe(false);
+    expect(requestCorrelation('native-a')?.conversationId).toBe('chat-a');
+    expect(requestCorrelation('foreign-unproved')).toBeNull();
+  } finally { release(); await Promise.all([native, duplicate]); }
+  expect(await observeProviderSessionRequest('hidden-after-commit', key())).toBe('known');
+});

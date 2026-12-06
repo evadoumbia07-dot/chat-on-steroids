@@ -1,0 +1,353 @@
+--- a/src/main/agents.ts
++++ b/src/main/agents.ts
+@@ -25,7 +25,7 @@
+ import { resolveChatModel, type ChatModelOption } from '../shared/chat-models.js';
+ import { logInfo, logWarn } from './logger.js';
+ import { inheritWorkspace, releasePrimeWorkspace, bindAgentWorkspace } from './workspace.js';
+-import { requestCorrelation } from './session/correlation.js';
++import { requestCorrelation, standaloneRequestOwner, standaloneOwnerNativeProof } from './session/correlation.js';
+ import { getSession, findSessionByConversation, recordWorkerAssignment } from './session/store.js';
+ import { continuationForSession, continuationForSourceConversation } from './session/continuation.js';
+ 
+@@ -160,7 +160,7 @@
+ 
+ /** Whether the caller is known only by this call's request id: no chat, no local owner. */
+ function requestOnlyCaller(caller: Caller): boolean {
+-  return !caller.conversationId && !caller.localOwnerId && Boolean(caller.requestId);
++  return !caller.conversationId && !caller.localOwnerId && Boolean(caller.requestId) && !provisionalKey(caller);
+ }
+ 
+ /**
+@@ -171,6 +171,7 @@
+ export function primeOwnerSentence(caller: Caller, runId: string): string {
+   const exact = exactCaller(caller);
+   if (exact.conversationId) return `This conversation is now the prime agent of run ${runId}. `;
++  if (provisionalKey(exact)) return `This verified connector session owns run ${runId} across requests. Its browser identity is still provisional. `;
+   if (!requestOnlyCaller(exact)) return `This request is now the prime agent of run ${runId}. `;
+   return `This request is now the prime agent of run ${runId}. It came without a ChatGPT chat the app could identify, ` +
+     'so only later tool calls of this same request can reach the run. A call that arrives as a new request (a client ' +
+@@ -326,6 +327,7 @@
+   primeConversationId: string | null;
+   /** Inbound HTTP request that created this family before its chat was known. */
+   primeRequestId?: string;
++  primeProviderKey?: string;
+   /** Trusted local control API principal; never a claimed ChatGPT conversation. */
+   localOwnerId?: string;
+   startedAt: number;
+@@ -399,6 +401,7 @@
+   setupProfileId?: string;
+   primeConversationId: string | null;
+   primeRequestId?: string;
++  primeProviderKey?: string;
+   localOwnerId?: string;
+   startedAt: number;
+   parkedAt: number;
+@@ -781,7 +784,7 @@
+ }
+ 
+ type Family = Run | DormantRun;
+-type FamilyOwner = Pick<Run, 'primeConversationId' | 'primeRequestId' | 'localOwnerId' | 'setupProfileId'>;
++type FamilyOwner = Pick<Run, 'primeConversationId' | 'primeRequestId' | 'primeProviderKey' | 'localOwnerId' | 'setupProfileId'>;
+ 
+ /** Parked fleets keep their last incarnation, even when several have the same prime. */
+ function familyKey(owner: Family): string {
+@@ -867,12 +870,23 @@
+   return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+ }
+ 
++function provisionalKey(caller: Caller): string | null {
++  // Honour the owner's existing opt-in. Never use a provider key as a
++  // conversation ID, local owner ID, filesystem principal, or global grant.
++  return !caller.conversationId && !caller.localOwnerId && getConfig().multiAgent.allowUnattributedCalls
++    ? standaloneRequestOwner(caller.requestId) : null;
++}
+ function ownsPrime(caller: Caller, owner: FamilyOwner): boolean {
+   if (owner.localOwnerId) return hasCallerIdentity(caller) && caller.localOwnerId === owner.localOwnerId;
+   if (caller.localOwnerId) return false;
+   // Once attached, only the current frontend owns the fleet. In particular, an old request
+   // from A cannot recover prime authority after the durable session has moved to B.
+   if (owner.primeConversationId) return caller.conversationId === owner.primeConversationId;
++  if (owner.primeProviderKey) {
++    const key = provisionalKey(caller);
++    return key === owner.primeProviderKey && !requestCorrelation(owner.primeRequestId) &&
++      allFamilies().filter(f => !f.primeConversationId && f.primeProviderKey === key).length === 1;
++  }
+   return Boolean(owner.primeRequestId && !requestCorrelation(owner.primeRequestId) &&
+     !caller.conversationId && getConfig().multiAgent.allowUnattributedCalls && caller.requestId === owner.primeRequestId);
+ }
+@@ -924,6 +938,9 @@
+ 
+ function requireFamilySelection(caller: Caller): void {
+   requireMatchingSetupProfile(caller);
++  const providerKey = provisionalKey(caller);
++  if (providerKey && allFamilies().filter(f => !f.primeConversationId && f.primeProviderKey === providerKey).length > 1)
++    throw new AgentError('PROVISIONAL_OWNER_CONFLICT: existing connector session ownership is ambiguous; no new family admitted.');
+   const owned = familiesForCaller(caller, true);
+   if (caller.runId && !owned.some(owner => answersTo(owner, caller.runId!))) throw busyFor(caller);
+   if (!caller.runId && owned.length > 1) {
+@@ -948,7 +965,7 @@
+       let attached = false;
+       for (const owner of allFamilies()) {
+         if (owner.primeConversationId || !owner.primeRequestId || unpublishedRuns.has(owner as Run)) continue;
+-        const proof = requestCorrelation(owner.primeRequestId);
++        const proof = requestCorrelation(owner.primeRequestId) ?? standaloneOwnerNativeProof(owner.primeProviderKey);
+         if (!proof) continue;
+         const session = await getSession(proof.sessionId);
+         if (!session?.conversationId || !session.chatIds.includes(proof.conversationId)) continue;
+@@ -1006,6 +1023,7 @@
+           family.primeConversationId === handoff.from && family.transfer?.from === handoff.from);
+         if (transferring) target = handoff!.from;
+         owner.primeConversationId = target;
++        owner.primeProviderKey = undefined;
+         owner.agents.get(PRIME_ID)!.info.conversationId = target;
+         for (const agent of owner.agents.values()) agent.info.primeConversationId = target;
+         // A handoff already in progress owns fleets discovered before its commit too.
+@@ -1134,6 +1152,7 @@
+     setupProfileId: dormant.setupProfileId,
+     primeConversationId: dormant.primeConversationId,
+     primeRequestId: dormant.primeRequestId,
++    primeProviderKey: dormant.primeProviderKey,
+     localOwnerId: dormant.localOwnerId,
+     // The browser-command fence gets a new incarnation id, but this is still the same prime's
+     // worker history. Keep the original history start instead of pretending the workers were
+@@ -1756,6 +1775,7 @@
+     setupProfileId: current.setupProfileId,
+     primeConversationId: current.primeConversationId,
+     primeRequestId: current.primeRequestId,
++    primeProviderKey: current.primeProviderKey,
+     localOwnerId: current.localOwnerId,
+     startedAt: current.startedAt,
+     parkedAt: Date.now(),
+@@ -2311,6 +2331,7 @@
+         setupProfileId: setupProfileId(input.caller.setupProfileId),
+         primeConversationId: conversationId,
+         primeRequestId: conversationId ? undefined : input.caller.requestId!,
++        primeProviderKey: provisionalKey(input.caller) ?? undefined,
+         localOwnerId: input.caller.localOwnerId,
+         startedAt: Date.now(),
+         agents: new Map([[PRIME_ID, makePrime(conversationId)]]),
+@@ -5436,6 +5457,7 @@
+   setupProfileId?: string;
+   primeConversationId: string | null;
+   primeRequestId?: string;
++  primeProviderKey?: string;
+   localOwnerId?: string;
+   startedAt: number;
+   parkedAt: number;
+@@ -5452,7 +5474,7 @@
+    * cannot honour.
+    */
+   version: 4 | 5 | 6 | 7;
+-  activeRuns?: Array<{ runId: string; formerRunIds?: string[]; setupProfileId?: string; primeConversationId: string | null; primeRequestId?: string; localOwnerId?: string; startedAt: number; agents: SerializedAgent[] }>;
++  activeRuns?: Array<{ runId: string; formerRunIds?: string[]; setupProfileId?: string; primeConversationId: string | null; primeRequestId?: string; primeProviderKey?: string; localOwnerId?: string; startedAt: number; agents: SerializedAgent[] }>;
+   savedAt: number;
+   /** Top-level fields are the active incarnation; all are null/empty while only history remains. */
+   runId: string | null;
+@@ -5618,12 +5640,14 @@
+     activeRuns: active.map(r => ({ runId: r.runId, ...(r.formerRunIds?.length ? { formerRunIds: r.formerRunIds } : {}),
+       ...(r.setupProfileId ? { setupProfileId: r.setupProfileId } : {}), primeConversationId: r.primeConversationId,
+       primeRequestId: r.primeRequestId,
++      primeProviderKey: r.primeProviderKey,
+       localOwnerId: r.localOwnerId,
+       startedAt: r.startedAt, agents: serializeAgents(r.agents, includeUnpublished) })),
+     ...(retiredManagedWorkerConversations.size ? { managedRetiredConversations: [...retiredManagedWorkerConversations] } : {}),
+     dormantRuns: dormant.map(h => ({ ...(h.formerRunIds?.length ? { formerRunIds: h.formerRunIds } : {}),
+       ...(h.setupProfileId ? { setupProfileId: h.setupProfileId } : {}), primeConversationId: h.primeConversationId, startedAt: h.startedAt,
+       primeRequestId: h.primeRequestId,
++      primeProviderKey: h.primeProviderKey,
+       localOwnerId: h.localOwnerId,
+       parkedAt: h.parkedAt, agents: serializeAgents(h.agents, includeUnpublished) })) };
+   const offers = collectManagedWorktreeCleanupOffers([
+@@ -5820,6 +5844,8 @@
+         ...(restoredSetupProfileId ? { setupProfileId: restoredSetupProfileId } : {}),
+         primeConversationId: saved.primeConversationId,
+         primeRequestId: snapshot.version === 7 ? saved.primeRequestId : undefined,
++        primeProviderKey: snapshot.version === 7 && !saved.primeConversationId && !saved.localOwnerId && validRequestOwner(saved.primeRequestId) &&
++          typeof saved.primeProviderKey === 'string' && /^[a-f0-9]{64}$/.test(saved.primeProviderKey) ? saved.primeProviderKey : undefined,
+         localOwnerId: saved.localOwnerId,
+         startedAt: Number.isFinite(saved.startedAt) ? saved.startedAt : snapshot.savedAt || Date.now(),
+         parkedAt: Number.isFinite(saved.parkedAt) ? saved.parkedAt : snapshot.savedAt || Date.now(),
+@@ -5872,6 +5898,8 @@
+           ...(restoredSetupProfileId ? { setupProfileId: restoredSetupProfileId } : {}),
+           primeConversationId,
+           primeRequestId,
++          primeProviderKey: !primeConversationId && !saved.localOwnerId && primeRequestId && 'primeProviderKey' in saved &&
++            typeof saved.primeProviderKey === 'string' && /^[a-f0-9]{64}$/.test(saved.primeProviderKey) ? saved.primeProviderKey : undefined,
+           localOwnerId: saved.localOwnerId,
+           startedAt: Number.isFinite(saved.startedAt) ? (saved.startedAt as number) : snapshot.savedAt || Date.now(),
+           agents: restored.agents,
+--- a/src/main/mcp/provider-session.ts
++++ b/src/main/mcp/provider-session.ts
+@@ -20,3 +20,14 @@
+   }
+   return createHash('sha256').update(JSON.stringify([profile ?? 'default', surface, subject, session])).digest('hex');
+ }
++
++/** A standalone provisional family uses the already authenticated private
++ * connector route, and requires both independent HTTP metadata fields to
++ * agree exactly with the host MCP envelope. No raw provider values persist.
++ * This is not a browser identity or permission to adopt an existing chat. */
++export function standaloneProviderSessionKey(surface: SurfaceId, profile: string | null,
++  headers: IncomingHttpHeaders, body: unknown): string | null {
++  if (surface !== 'core') return null;
++  if (typeof headers['x-openai-session'] !== 'string' || typeof headers['x-openai-subject'] !== 'string') return null;
++  return providerSessionKey(surface, profile, headers, body);
++}
+--- a/src/main/mcp/server.ts
++++ b/src/main/mcp/server.ts
+@@ -29,7 +29,7 @@
+ import { buildServer, resetToolClock, type ToolContext } from './tools.js';
+ import { SURFACE_IDS, configuredConnectorName, type SurfaceId } from './surfaces.js';
+ import { noteRouteRequestArrived } from '../tunnel/route-settle.js';
+-import { providerSessionKey } from './provider-session.js';
++import { providerSessionKey, standaloneProviderSessionKey } from './provider-session.js';
+ import { observeProviderSessionRequest } from '../session/correlation.js';
+ 
+ const MAX_BODY_BYTES = 8 * 1024 * 1024;
+@@ -469,7 +469,7 @@
+           try {
+             // A conflicting provider key supplies no identity. The registry logs the
+             // conflict once; ordinary dispatch still uses any native request proof.
+-            await observeProviderSessionRequest(requestId, providerKey);
++            await observeProviderSessionRequest(requestId, providerKey, { standalone: standaloneProviderSessionKey(route.id, providerProfileId, req.headers, body) === providerKey });
+           } catch {
+             logWarn(`MCP provider session binding ignored surface=${route.id} request=${requestId}; durable correlation unavailable; dispatch uses existing request identity`);
+           }
+--- a/src/main/session/correlation.ts
++++ b/src/main/session/correlation.ts
+@@ -66,6 +66,10 @@
+ const pendingProviderSessions = new Map<string, { requestId: string; keys: Set<string> }>();
+ const uncommittedProviderRequests = new Set<string>();
+ const MAX_PENDING_PROVIDER_REQUESTS = 2_000;
++// Request-scoped observation, only supplied by the existing authenticated
++// HTTP ingress. The swarm snapshot persists the hashed provisional owner,
++// never a bearer, raw header, or guessed conversation.
++const standaloneRequests = new Map<string, string | null>();
+ const MAX_PROVIDER_KEYS_PER_REQUEST = 16;
+ const PROVIDER_KEY = /^[a-f0-9]{64}$/;
+ const waiters = new Map<string, Set<() => void>>();
+@@ -493,15 +497,38 @@
+ /** Register one validated host conversation reference before dispatch. New aliases are
+  * learned only from native request proof; an unknown request cannot teach another alias.
+  * 'refused' rejects only this binding, never tool dispatch or independent native proof. */
+-export function observeProviderSessionRequest(requestId: string, providerKey: string): Promise<'known' | 'unbound' | 'refused'> {
++export function observeProviderSessionRequest(requestId: string, providerKey: string, options: { standalone?: boolean } = {}): Promise<'known' | 'unbound' | 'refused'> {
+   if (!requestId || requestId.length > 200 || !PROVIDER_KEY.test(providerKey)) return Promise.resolve('unbound');
+-  const direct = byRequest.get(joinKey(requestId));
++  const requestKey = joinKey(requestId);
++  if (options.standalone) {
++    const old = standaloneRequests.get(requestKey);
++    standaloneRequests.delete(requestKey);
++    standaloneRequests.set(requestKey, old === undefined || old === providerKey ? providerKey : null);
++    while (standaloneRequests.size > MAX_PENDING_PROVIDER_REQUESTS) standaloneRequests.delete(standaloneRequests.keys().next().value!);
++  }
++  const direct = byRequest.get(requestKey);
+   // Native ownership is independent of provider storage. Reusing an already learned
+   // key changes no bookkeeping and must not wait for another chat's durable commit.
+   if (direct && !direct.providerSessionAnchor && direct.providerSessionKeys?.includes(providerKey)) return Promise.resolve('known');
+   const work = providerAdmission.then(() => observeProviderSessionRequestNow(requestId, providerKey));
+   providerAdmission = work.catch(() => undefined);
+   return work;
++}
++
++// No provisional owner may replace, or bypass a conflicted, native binding.
++export function standaloneRequestOwner(requestId: string | null | undefined): string | null {
++  if (!requestId) return null;
++  const id = joinKey(requestId), k = standaloneRequests.get(id);
++  const seen = pendingProviderSessions.get(id);
++  return k && seen?.keys.size === 1 && seen.keys.has(k) && !byRequest.has(id) && !byProviderSession.has(k) ? k : null;
++}
++// A later exact native browser proof can attach a previously provisional
++// family. Only the existing unique native index is consulted.
++export function standaloneOwnerNativeProof(key: string | undefined): RequestCorrelation | null {
++  if (!key || !PROVIDER_KEY.test(key)) return null;
++  const anchorKey = byProviderSession.get(key);
++  const anchor = anchorKey ? byRequest.get(anchorKey) : undefined;
++  return anchor && !anchor.providerSessionAnchor && anchor.providerSessionKeys?.includes(key) ? requestCorrelation(anchor.requestId) : null;
+ }
+ 
+ async function observeProviderSessionRequestNow(requestId: string, providerKey: string): Promise<'known' | 'unbound' | 'refused'> {
+@@ -617,6 +644,7 @@
+   byRequest.clear();
+   byProviderSession.clear();
+   pendingProviderSessions.clear();
++  standaloneRequests.clear();
+   uncommittedProviderRequests.clear();
+   providerAdmission = Promise.resolve();
+   evidenceWindowStarts.clear();
+--- a/test/provider-session.test.ts
++++ b/test/provider-session.test.ts
+@@ -307,3 +307,13 @@
+   expect(requestCorrelation('native-a')?.conversationId).toBe('chat-a');
+   expect(await observeProviderSessionRequest('unknown', key())).toBe('unbound');
+ });
++
++it('requires both matching HTTP fields and core surface for provisional ownership',async()=>{
++ const {standaloneProviderSessionKey}=await import('../src/main/mcp/provider-session.js');
++ const h={'x-openai-session':'opaque-chat-a','x-openai-subject':'opaque-user'};
++ expect(standaloneProviderSessionKey('core','profile-a',h,meta())).toBe(key());
++ expect(standaloneProviderSessionKey('core','profile-a',{},meta())).toBeNull();
++ expect(standaloneProviderSessionKey('core','profile-a',{'x-openai-session':'opaque-chat-a'},meta())).toBeNull();
++ expect(standaloneProviderSessionKey('core','profile-a',{...h,'x-openai-subject':'different'},meta())).toBeNull();
++ expect(standaloneProviderSessionKey('plugins','profile-a',h,meta())).toBeNull();
++});
+--- a/test/request-agent-ownership.test.ts
++++ b/test/request-agent-ownership.test.ts
+@@ -442,3 +442,57 @@
+     expect(broker.offerMessagesForCaller({ requestId: 'wfr_foreign_unknown' })).toBeNull();
+   } finally { resetRecorderForTests(); }
+ });
++
++it('keeps an independently authenticated provisional connector family across distinct requests and restore', async () => {
++  const {observeProviderSessionRequest} = await import('../src/main/session/correlation.js');
++  const key='a'.repeat(64), other='b'.repeat(64);
++  const a={requestId:'standalone-first', setupProfileId:'default'};
++  const b={requestId:'standalone-second', setupProfileId:'default'};
++  await observeProviderSessionRequest(a.requestId,key,{standalone:true});
++  expect(broker.isRequestOnlyCaller(a)).toBe(false);
++  const spawned=broker.spawn({caller:a,workers:[{task:'Isolated session test'}]});
++  await observeProviderSessionRequest(b.requestId,key,{standalone:true});
++  expect(broker.statusForCaller(b).runId).toBe(spawned.runId);
++  expect(broker.statusForCaller(b).self?.id).toBe('prime');
++  expect(broker.bindConversation('worker-1','isolated-standalone-worker',spawned.runId)).toBe(true);
++  broker.finishAgent({conversationId:'isolated-standalone-worker'},'test result');
++  expect(broker.statusForCaller(b).state.agents.find(w=>w.id==='worker-1')?.result).toBe('test result');
++  const snap=structuredClone(broker.snapshotSwarm());
++  broker.resetAgentsForTests();
++  resetCorrelationRegistryForTests();
++  broker.restoreSwarm(snap);
++  const c={requestId:'standalone-after-restore',setupProfileId:'default'};
++  await observeProviderSessionRequest(c.requestId,key,{standalone:true});
++  expect(broker.statusForCaller(c).state.agents.find(w=>w.id==='worker-1')?.result).toBe('test result');
++  const foreign={requestId:'standalone-foreign',setupProfileId:'default'};
++  await observeProviderSessionRequest(foreign.requestId,other,{standalone:true});
++  expect(()=>broker.statusForCaller({...foreign,runId:spawned.runId})).toThrow();
++  await permit(false);
++  expect(()=>broker.identify(c)).toThrow();
++});
++
++it('does not adopt old request-only families or accept unconfirmed provider metadata', async () => {
++  const {observeProviderSessionRequest}=await import('../src/main/session/correlation.js');
++  const key='c'.repeat(64);
++  const old={requestId:'legacy-alone'};
++  const spawned=broker.spawn({caller:old,workers:[{task:'Legacy unknown request'}]});
++  const next={requestId:'different-request'};
++  await observeProviderSessionRequest(next.requestId,key,{standalone:true});
++  expect(()=>broker.statusForCaller({...next,runId:spawned.runId})).toThrow();
++  const unknown={requestId:'unconfirmed-meta'};
++  await observeProviderSessionRequest(unknown.requestId,key);
++  expect(broker.isRequestOnlyCaller(unknown)).toBe(true);
++});
++
++it('attaches a provisional connector family only after unique exact browser evidence',async()=>{
++  const {observeProviderSessionRequest}=await import('../src/main/session/correlation.js');
++  const k='d'.repeat(64),first={requestId:'provisional-original'};
++  await observeProviderSessionRequest(first.requestId,k,{standalone:true});
++  const spawned=broker.spawn({caller:first,workers:[{task:'Await browser proof'}]});
++  const native=await createSession({conversationId:'standalone-native-chat'});
++  observeRequestCorrelation({requestId:'later-native-request',conversationId:'standalone-native-chat',sessionId:native.id,messageId:'exact-message',tool:'agents',observedAt:Date.now()});
++  await observeProviderSessionRequest('later-native-request',k,{standalone:true});
++  await broker.reconcileAgentRequestOwners();
++  expect(broker.statusForCaller({conversationId:'standalone-native-chat'}).runId).toBe(spawned.runId);
++  expect(()=>broker.identify(first)).toThrow();
++});

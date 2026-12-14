@@ -2686,10 +2686,11 @@ export type SessionControlsView = {
 };
 
 /** Renderer authority is a durable session, never a caller-supplied browser identity. */
-async function controlledConversation(sessionId: string): Promise<string> {
+async function controlledConversation(sessionId: string, expectedConversationId?: string): Promise<string> {
   const session = await getSession(sessionId);
   const id = session?.conversationId;
   if (!id) throw new Error('session_not_recorded');
+  if (expectedConversationId !== undefined && id !== expectedConversationId) throw new Error('conversation_changed');
   if (await conversationWasSuperseded(id)) throw new Error('conversation_superseded');
   if ((await getSession(sessionId))?.conversationId !== id) throw new Error('conversation_changed');
   return id;
@@ -2735,8 +2736,8 @@ export function sessionHoldsTurn(session: SessionSummary): boolean {
   if (!id || !session.activeTurnId || session.browserRecoveryDismissedAt !== undefined || isChatBlocked(id)) return false;
   return liveConversations().find(entry => entry.conversationId === id && entry.sessionId === session.id)?.activeTurnId === session.activeTurnId;
 }
-export async function sessionControlsFor(sessionId: string): Promise<SessionControlsView> {
-  const id = await controlledConversation(sessionId);
+export async function sessionControlsFor(sessionId: string, expectedConversationId?: string): Promise<SessionControlsView> {
+  const id = await controlledConversation(sessionId, expectedConversationId);
   const blocked = goalBlockReason(id);
   const session = await getSession(sessionId);
   if (session?.conversationId !== id) throw new Error('conversation_changed');
@@ -3197,7 +3198,7 @@ function activateConversationGoalReply(id: string, active: boolean, stagedToken?
 
 /** Both UIs keep a named save paused until its objective and ticket are durable. */
 async function saveConversationObjective(id: string, text: string, named: 'goal' | 'loop' | null,
-  assertCurrent: () => Promise<void> = async () => undefined, from = 'the ChatGPT page') {
+  assertCurrent: () => Promise<void> = async () => undefined, from = 'the ChatGPT page', afterTurn?: boolean) {
   await assertCurrent();
   if (goalWorkerChat(id)) throw new Error('goal_worker_chat');
   if (text.trim() && await conversationWasSuperseded(id)) throw new Error('conversation_superseded');
@@ -3215,7 +3216,7 @@ async function saveConversationObjective(id: string, text: string, named: 'goal'
     const held = goalSwitchFor(id);
     const which = on ? named : held.enabled ? held.mode : named;
     await assertCurrent();
-    staged = await durable('switch', beginNamedGoalSave(id, which));
+    staged = await durable('switch', beginNamedGoalSave(id, which, afterTurn));
   }
   const assertSaveCurrent = async () => {
     await assertCurrent();
@@ -3239,12 +3240,12 @@ async function saveConversationObjective(id: string, text: string, named: 'goal'
   changed();
   return { objective, ...(chatSwitch ? { enabled: chatSwitch.enabled, own: true, mode: chatSwitch.mode } : {}) };
 }
-export async function setSessionObjective(sessionId: string, text: string, mode: 'goal' | 'loop'): Promise<SessionControlsView> {
-  const id = await controlledConversation(sessionId);
+export async function setSessionObjective(sessionId: string, text: string, mode: 'goal' | 'loop', expectedConversationId?: string, afterTurn?: boolean): Promise<SessionControlsView> {
+  const id = await controlledConversation(sessionId, expectedConversationId);
   await saveConversationObjective(id, text, mode, async () => {
     if (await controlledConversation(sessionId) !== id) throw new Error('conversation_changed');
-  }, 'the app');
-  return sessionControlsFor(sessionId);
+  }, expectedConversationId === undefined ? 'the app' : 'the MCP owner', afterTurn);
+  return sessionControlsFor(sessionId, expectedConversationId);
 }
 /** Told after a chat's Goal or Loop was switched on or off, with who did it (Telegram's pause marker needs to know; #1990). */
 const automationListeners = new Set<(sessionId: string, on: boolean, from: string | undefined) => void>();
@@ -3316,8 +3317,8 @@ function retryWaitingTabReleases(conversationId?: string): void {
 }
 export async function setSessionAutomation(sessionId: string, automation: SessionControlsView['automation'], afterTurn?: boolean,
   /** Who changed it, for the log (#1882). */
-  from?: string): Promise<SessionControlsView> {
-  const id = await controlledConversation(sessionId);
+  from?: string, expectedConversationId?: string): Promise<SessionControlsView> {
+  const id = await controlledConversation(sessionId, expectedConversationId);
   if (automation !== 'off' && goalBlockReason(id)) throw new Error(goalWorkerChat(id) ? 'worker_goal_disabled' : 'chat_blocked');
   const mode = automation === 'off' ? goalSwitchFor(id).mode : automation;
   const wasOn = goalSwitchFor(id).enabled;
@@ -3330,13 +3331,13 @@ export async function setSessionAutomation(sessionId: string, automation: Sessio
   const live = goalSwitchFor(id);
   await activateConversationGoalReply(id, held.enabled && live.enabled && live.mode === held.mode && !goalBlockReason(id)
     && getConfig().sessions.record && keyPresent, undefined, owns);
-  if (!owns()) return sessionControlsFor(sessionId);
+  if (!owns()) return sessionControlsFor(sessionId, expectedConversationId);
   forgetGoalWatch(id);
   notifyBrowserActivity(id);
   changed();
   for (const listener of automationListeners) { try { listener(sessionId, held.enabled && goalSwitchFor(id).enabled, from); } catch { /* a listener never fails a switch */ } }
   if (automation === 'off' && wasOn) void releaseTabsOfEndedRun(sessionId, `Goal or Loop was turned off${from ? ` by ${from}` : ''}`);
-  return sessionControlsFor(sessionId);
+  return sessionControlsFor(sessionId, expectedConversationId);
 }
 /** One ticket publication boundary shared by browser and app controls. */
 async function fileCompactionTicket(sessionId: string, id: string, automatic = false, focus?: string | null) {
@@ -3360,19 +3361,19 @@ async function fileCompactionTicket(sessionId: string, id: string, automatic = f
   changed();
   return { opened, started: !existing };
 }
-export async function compactSession(sessionId: string, focus?: string | null): Promise<SessionControlsView> {
+export async function compactSession(sessionId: string, focus?: string | null, expectedConversationId?: string): Promise<SessionControlsView> {
   if (typeof focus === 'string' && focus.trim().length > MAX_COMPACT_FOCUS_CHARS) {
     logInfo(`bridge: refused compaction focus for ${sessionId} (${focus.trim().length} > ${MAX_COMPACT_FOCUS_CHARS} chars)`);
     throw new Error(`Compaction focus can be at most ${MAX_COMPACT_FOCUS_CHARS} characters.`);
   }
-  const { opened } = await fileCompactionTicket(sessionId, await controlledConversation(sessionId), false, focus);
+  const { opened } = await fileCompactionTicket(sessionId, await controlledConversation(sessionId, expectedConversationId), false, focus);
   if (opened.state === 'awaiting-summary') {
     // The companion owns exact-tab discovery/opening even when Chrome is already
     // running. A cold process start alone cannot deliver a manual desktop request.
     queueBrowserRecovery(opened.from, sessionId,
       `compaction:${opened.token}:${compactionPhaseOf(opened)}:manual`, 'compaction');
   }
-  return sessionControlsFor(sessionId);
+  return sessionControlsFor(sessionId, expectedConversationId);
 }
 /** Compact & Resume again from the summary an abandoned run already captured (#1215). */
 export async function resumeFromSavedSummary(sessionId: string, handoffId: string, options: { refuseIfCompacting?: boolean } = {}): Promise<SessionControlsView> {

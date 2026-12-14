@@ -31,6 +31,8 @@ files:
 # Common real-filesystem resources. Platform-specific tunnel/rg/native notices are appended
 # below because their filenames and executable formats differ by OS.
 extraResources:
+  - from: resources/ecom-app-update.yml
+    to: app-update.yml
   - from: LICENSE
     to: LICENSE
   - from: THIRD-PARTY-NOTICES.txt

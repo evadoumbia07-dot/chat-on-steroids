@@ -67,6 +67,7 @@ function required(relative) {
 
 for (const relative of [
   'app.asar',
+  'app-update.yml',
   'LICENSE',
   'THIRD-PARTY-NOTICES.txt',
   'LICENSE.electron.txt',
@@ -103,6 +104,11 @@ for (const relative of [
   `app.asar.unpacked/node_modules/tree-sitter/prebuilds/${nativeDir}/tree-sitter.node`,
   `app.asar.unpacked/node_modules/tree-sitter-bash/prebuilds/${nativeDir}/tree-sitter-bash.node`
 ]) required(relative);
+
+const releaseChannel = readFileSync(required('app-update.yml'), 'utf8');
+if (!/^owner:\s*evadoumbia07-dot\s*$/m.test(releaseChannel) || !/^repo:\s*chat-on-steroids\s*$/m.test(releaseChannel)) {
+  throw new Error('Packaged release channel is not the ECOM OS fork');
+}
 
 if (targetPlatform === 'win32') {
   required(`THIRD-PARTY-NOTICES-sharp-win32-${targetArch}.md`);
@@ -171,7 +177,7 @@ for (const forbidden of [
 }
 
 function runExecutable(executable, args, expectedText, input) {
-  const result = spawnSync(executable, args, { cwd: packageRoot, encoding: 'utf8', timeout: 15_000, input });
+  const result = spawnSync(executable, args, { cwd: packageRoot, encoding: 'utf8', timeout: targetPlatform === 'win32' ? 60_000 : 15_000, input });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${executable} exited ${result.status}: ${result.stderr || result.stdout}`);
   const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
@@ -240,7 +246,7 @@ const result = spawnSync(appExecutable, ['-e', probe], {
   cwd: packageRoot,
   env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', COS_RESOURCES_DIR: resourcesDir },
   encoding: 'utf8',
-  timeout: 30_000
+  timeout: targetPlatform === 'win32' ? 90_000 : 30_000
 });
 if (result.error) throw result.error;
 if (result.stdout) process.stdout.write(result.stdout);

@@ -18,7 +18,7 @@ export function missionOverviewAllowed(reg: SurfaceRegistrar): boolean {
 export function registerMissionOverviewTool(reg: SurfaceRegistrar): void {
   reg.register('mission_overview', toolDeclaration('mission_overview', () => ({
     title: 'Shared mission and agent tracking',
-    description: 'Read the local owner’s shared CoS mission catalog across conversations, with native Goal/Loop, agent, worker, report, plan and Compact & Resume status. Only available on owner-authorized Setup profiles with a proven caller. Paginated, read-only; does not provide transcripts, change another agent or grant ownership. Use session_id to inspect a mission and its linked workers, kind=agents for agent states, or kind=timeline with session_id and from cursor for recorded activity metadata.',
+    description: 'Read the owner-authorized local mission catalog: Goal/Loop, agents, reports, plans and Compact & Resume. Requires a proven caller on an approved Setup profile. Paginated metadata only, no transcripts or ownership changes. Filter by session_id, kind=agents, or kind=timeline with session_id and from cursor.',
     inputSchema: missionTrackingQuery,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
   })), async input => reg.guarded('read', 'mission_overview', async () => {

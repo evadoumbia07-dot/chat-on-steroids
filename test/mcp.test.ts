@@ -1450,7 +1450,11 @@ describe('surface boundaries', () => {
     const desktopTools = toolList(await desktop('tools/list'));
 
     // Each populated surface includes code mode; find and the shell exec pair remain exclusive.
-    expect(coreTools).toHaveLength(12);
+    const nativeExtensions = coreTools.filter(tool => ['session_goal', 'mission_overview'].includes(tool.name));
+    expect(nativeExtensions.map(tool => tool.name).sort()).toEqual(['mission_overview', 'session_goal']);
+    const upstreamCore = coreTools.filter(tool => !['session_goal', 'mission_overview'].includes(tool.name));
+    expect(upstreamCore).toHaveLength(12);
+    expect(coreTools).toHaveLength(14);
     expect(desktopTools).toHaveLength(BROWSER_TOOLS.length + (IS_WINDOWS ? 16 : process.platform === 'darwin' ? 3 : 1));
 
     // And the size, which is what a discovery pull actually costs the model on every
@@ -1460,7 +1464,10 @@ describe('surface boundaries', () => {
     // catches the regression it exists to catch.
     const coreBytes = Buffer.byteLength(JSON.stringify(coreTools), 'utf8');
     const desktopBytes = Buffer.byteLength(JSON.stringify(desktopTools), 'utf8');
-    expect(coreBytes, `core tools/list is ${coreBytes} bytes`).toBeLessThan(20_500);
+    // Keep the upstream budget intact and bound the two explicitly added native tools separately.
+    expect(Buffer.byteLength(JSON.stringify(upstreamCore), 'utf8')).toBeLessThan(20_500);
+    expect(Buffer.byteLength(JSON.stringify(nativeExtensions), 'utf8')).toBeLessThan(2_500);
+    expect(coreBytes, `core tools/list is ${coreBytes} bytes`).toBeLessThan(23_000);
     expect(desktopBytes, `desktop tools/list is ${desktopBytes} bytes`).toBeLessThan(IS_WINDOWS ? 24_000 : 24_500);
 
     // Per tool as well as per surface, so one schema cannot quietly eat the whole budget

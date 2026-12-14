@@ -101,7 +101,7 @@ describe('native Goal MCP ownership and controls', () => {
   });
   it('requests native compaction without claiming it completed', async () => {
     expect((await invoke({ action: 'compact' })).structuredContent).toMatchObject({ compaction_pending: true });
-    expect(fixtures.compact).toHaveBeenCalledExactlyOnceWith('session-one', 'chat-one');
+    expect(fixtures.compact).toHaveBeenCalledExactlyOnceWith('session-one', undefined, 'chat-one');
   });
   it('pauses through the native switch without replacing the objective', async () => {
     expect((await invoke({ action: 'pause' })).structuredContent).toMatchObject({ automation: 'off' });

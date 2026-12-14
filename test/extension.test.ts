@@ -2196,9 +2196,9 @@ describe('exact chat recovery from a fresh Chrome tab scan', () => {
     const hold = new Promise<void>(resolve => { release = resolve; });
     const { fetch, asked } = appWith(null);
     const worker = loadWorker({ local: new FakeStorageArea(paired), session: new FakeStorageArea(),
-      fetch: async (url, init) => {
+      fetch: async (url) => {
         if (new URL(url).pathname === '/status') await hold;
-        return fetch(url, init);
+        return fetch(url);
       } });
     try {
       await worker.fireAlarm();

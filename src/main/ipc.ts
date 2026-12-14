@@ -358,7 +358,8 @@ const settingsPatch = z.object({
   mcp: z.object({
     instructions: z.string().trim().max(MAX_MCP_INSTRUCTIONS_CHARS),
     persistentUrls: z.boolean().optional(),
-    suppressUnattributedNotices: z.boolean().optional()
+    suppressUnattributedNotices: z.boolean().optional(),
+    sharedMissionTrackingProfiles: z.array(z.string().min(1).max(64)).max(12).optional()
   }).strict().optional(),
   controlApi: z.object({ enabled: z.boolean(), allowActions: z.boolean().optional() }).strict().optional(),
   projects: z.object({ codeCheckpoints: z.boolean() }).strict().optional(),
@@ -425,6 +426,12 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
       (base.tunnel.profileEpoch ?? 0) !== (current.tunnel.profileEpoch ?? 0))) {
     throw new Error('Setup profile changed. Edit the tunnel ID in the selected profile again.');
   }
+  if (wanted.mcp?.sharedMissionTrackingProfiles !== undefined &&
+      JSON.stringify(wanted.mcp.sharedMissionTrackingProfiles) !== JSON.stringify(base.mcp?.sharedMissionTrackingProfiles ?? []) &&
+      ((base.tunnel.profileId ?? 'default') !== (current.tunnel.profileId ?? 'default') ||
+        (base.tunnel.profileEpoch ?? 0) !== (current.tunnel.profileEpoch ?? 0))) {
+    throw new Error('Setup profile changed. Choose mission sharing again on the selected profile.');
+  }
   const pick = <T>(live: T, before: T, next: T): T => (Object.is(before, next) ? live : next);
   // Field by field, like the rest of the form: a change elsewhere never undoes one made here.
   const mergePhonePush = (live: PhonePushSettings | undefined, before: Partial<PhonePushSettings> | undefined, next: (Omit<PhonePushSettings, 'ntfy'> & { ntfy?: boolean }) | undefined): PhonePushSettings | undefined => {
@@ -472,7 +479,10 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
       persistentUrls: pick(current.mcp.persistentUrls === true, base.mcp?.persistentUrls === true, wanted.mcp.persistentUrls ?? current.mcp.persistentUrls === true),
       suppressUnattributedNotices: wanted.mcp.suppressUnattributedNotices === undefined
         ? current.mcp.suppressUnattributedNotices === true
-        : pick(current.mcp.suppressUnattributedNotices === true, base.mcp?.suppressUnattributedNotices === true, wanted.mcp.suppressUnattributedNotices)
+        : pick(current.mcp.suppressUnattributedNotices === true, base.mcp?.suppressUnattributedNotices === true, wanted.mcp.suppressUnattributedNotices),
+      sharedMissionTrackingProfiles: wanted.mcp.sharedMissionTrackingProfiles === undefined
+        ? current.mcp.sharedMissionTrackingProfiles
+        : pickRules(current.mcp.sharedMissionTrackingProfiles ?? [], base.mcp?.sharedMissionTrackingProfiles ?? [], wanted.mcp.sharedMissionTrackingProfiles)
     } : current.mcp,
     controlApi,
     projects,

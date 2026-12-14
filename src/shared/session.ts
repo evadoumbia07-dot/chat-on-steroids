@@ -672,6 +672,15 @@ export interface WorkerAssignmentSummary {
   label: string;
   task: string;
   recordedAt: number;
+  /** Latest accepted broker state, kept after the family's in-memory history expires. */
+  nativeState?: AgentState;
+  runId?: string;
+  allocationRunId?: string;
+  primeConversationId?: string;
+  result?: string | null;
+  finishedAt?: number | null;
+  sleptAt?: number | null;
+  revivable?: boolean;
 }
 
 const RESUMED_PREFIX = 'Resumed · ';

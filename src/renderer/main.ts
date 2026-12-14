@@ -969,7 +969,9 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
     mcp: {
       instructions: previous.mcp?.instructions ?? '',
       persistentUrls: $<HTMLInputElement>('mcpPersistentUrls').checked,
-      suppressUnattributedNotices: $<HTMLInputElement>('mcpSuppressUnattributedNotices').checked
+      suppressUnattributedNotices: $<HTMLInputElement>('mcpSuppressUnattributedNotices').checked,
+      sharedMissionTrackingProfiles: [...new Set([...(previous.mcp?.sharedMissionTrackingProfiles ?? []).filter(id => id !== (previous.tunnel.profileId ?? 'default')),
+        ...($<HTMLInputElement>('mcpSharedMissionTracking').checked ? [previous.tunnel.profileId ?? 'default'] : [])])]
     }
   };
   requestedSettings = patch;
@@ -1994,6 +1996,8 @@ function apply(next: AppState): void {
   // saveSnapshot restores the persisted value explicitly if a save is refused.
   if (!requestedSettings) {
     applyChecked($<HTMLInputElement>('mcpSuppressUnattributedNotices'), config.mcp?.suppressUnattributedNotices === true, previousState?.config.mcp?.suppressUnattributedNotices);
+    applyChecked($<HTMLInputElement>('mcpSharedMissionTracking'), config.mcp?.sharedMissionTrackingProfiles?.includes(config.tunnel.profileId ?? 'default') === true,
+      previousState?.config.mcp?.sharedMissionTrackingProfiles?.includes(previousState.config.tunnel.profileId ?? 'default'));
   }
   // Stable URLs live only in the OS-backed secret store; without it they keep rotating.
   $<HTMLInputElement>('mcpPersistentUrls').disabled = next.secureStorage?.available === false && config.mcp?.persistentUrls !== true;
@@ -3132,6 +3136,7 @@ for (const id of [
   'codeCheckpoints',
   'mcpPersistentUrls',
   'mcpSuppressUnattributedNotices',
+  'mcpSharedMissionTracking',
   'privacyScreenshots',
   'phonePushEnabled',
   'phonePushTopic',

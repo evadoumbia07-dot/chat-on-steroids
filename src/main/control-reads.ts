@@ -19,6 +19,7 @@ import type { SessionEvent, SessionEventKind, SessionSummary, StoredText, SwarmS
 import type { LogEntry } from '../shared/types.js';
 import { userPromptText } from '../shared/user-prompt.js';
 import { swarmState } from './agents.js';
+import { missionTrackingQuery, readMissionTracking } from './mission-tracking.js';
 import { sessionControlsFor } from './bridge.js';
 import type { SessionControlsView } from './bridge.js';
 import { getChatModels } from './chat-models.js';
@@ -547,6 +548,14 @@ const SESSION_ROUTE = /^\/v1\/sessions\/([0-9a-z-]{8,64})(\/events)?$/;
  */
 export async function serveRead(route: string, params: URLSearchParams): Promise<unknown | undefined> {
   if (route === '/v1/sessions') return sessionList(params);
+  if (route === '/v1/missions') {
+    const query = parseQuery(params, { kind: z.enum(['missions', 'agents', 'timeline']).optional(), offset: integer(0, 1000000).optional(), from: integer(0, 10000000).optional(),
+      limit: integer(1, 25).optional(), session_id: z.string().min(8).max(64).regex(/^[0-9a-z-]+$/).optional(),
+      search: z.string().trim().min(1).max(120).optional() });
+    const parsed = missionTrackingQuery.safeParse(query);
+    if (!parsed.success) throw new RequestError(400, 'invalid_query');
+    return heavy(() => readMissionTracking(parsed.data));
+  }
   if (route === '/v1/inputs') return inputs(params);
   if (route === '/v1/agents') {
     parseQuery(params, {});

@@ -472,6 +472,8 @@ export interface McpSettings {
   persistentUrls?: boolean;
   /** Omit informational identity notices when unattributed calls are allowed. Off by default. */
   suppressUnattributedNotices?: boolean;
+  /** Explicit owner opt-in: these Setup profiles may read the local shared mission catalog. */
+  sharedMissionTrackingProfiles?: string[];
 }
 
 /** The opt-in local control API for an agent watching this app (`src/main/control-api.ts`). */

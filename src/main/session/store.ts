@@ -3104,6 +3104,16 @@ function normalizeSummary(id: string, raw: string): MetaCheckpoint | null {
         typeof assignment.task !== 'string' || assignment.task.length > 8200 || !Number.isFinite(assignment.recordedAt))) {
       delete publicSummary.workerAssignment;
     }
+    if (publicSummary.workerAssignment) {
+      const row = publicSummary.workerAssignment;
+      if (row.nativeState !== undefined && !['invited', 'active', 'detached', 'waking', 'sleeping', 'finished', 'failed'].includes(row.nativeState)) delete row.nativeState;
+      for (const key of ['runId', 'allocationRunId', 'primeConversationId'] as const) {
+        if (row[key] !== undefined && (typeof row[key] !== 'string' || row[key]!.length > 256)) delete row[key];
+      }
+      if (row.result !== undefined && row.result !== null && (typeof row.result !== 'string' || row.result.length > 4000)) delete row.result;
+      for (const key of ['finishedAt', 'sleptAt'] as const) if (row[key] !== undefined && row[key] !== null && !Number.isFinite(row[key])) delete row[key];
+      if (row.revivable !== undefined && typeof row.revivable !== 'boolean') delete row.revivable;
+    }
     const finish = publicSummary.finishTurn;
     if (finish !== undefined && finish !== null && (!finish || typeof finish !== 'object' ||
         typeof finish.turnId !== 'string' || !Number.isFinite(finish.startedAt) ||
@@ -4266,24 +4276,24 @@ export async function setSessionOrigin(id: string, origin: SessionOrigin, title:
 }
 
 /** Archive accepted broker presentation in the exact recorded worker session, never create one. */
-export async function recordWorkerAssignment(assignment: WorkerAssignmentSummary): Promise<void> {
+export async function recordWorkerAssignment(assignment: WorkerAssignmentSummary): Promise<boolean> {
   if (!assignment.conversationId || !assignment.agentId || assignment.label.length > 60 ||
-      assignment.task.length > 8200 || !Number.isFinite(assignment.recordedAt)) return;
+      assignment.task.length > 8200 || !Number.isFinite(assignment.recordedAt)) return false;
   const summary = await findSessionByConversation(assignment.conversationId, { requireUnique: true });
-  if (!summary) return;
+  if (!summary) return false;
   const entry = await ensureOpen(summary.id);
-  await enqueueSessionOperation(entry, 'worker assignment projection', async () => {
+  return enqueueSessionOperation(entry, 'worker assignment projection', async () => {
     const current = entry.summary;
     if (current.conversationId !== assignment.conversationId || current.origin?.kind !== 'worker' ||
-        current.origin.agentId !== assignment.agentId) return;
+        current.origin.agentId !== assignment.agentId) return false;
     const previous = current.workerAssignment;
-    if (previous && (previous.recordedAt > assignment.recordedAt ||
-        (previous.conversationId === assignment.conversationId && previous.label === assignment.label &&
-         previous.task === assignment.task))) return;
+    if (previous && previous.recordedAt > assignment.recordedAt) return false;
+    if (previous && JSON.stringify({ ...previous, recordedAt: 0 }) === JSON.stringify({ ...assignment, recordedAt: 0 })) return true;
     const staged = { ...current, workerAssignment: { ...assignment } };
     await writeSummary(staged, entry.historySeq);
     entry.summary = staged;
     publishAttachmentSummary(staged);
+    return true;
   });
 }
 

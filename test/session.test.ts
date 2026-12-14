@@ -4546,11 +4546,13 @@ it('persists worker presentation independently of broker retention and rejects s
     origin: { kind: 'worker', fromSessionId: null, agentId: 'worker-1', task: 'Original task' } });
   const assignment = { conversationId: 'archive-worker', agentId: 'worker-1', label: 'Review', task: 'New task', recordedAt: 20 };
   await recordWorkerAssignment(assignment);
+  const completed = { ...assignment, nativeState: 'finished' as const, result: 'Verified report', finishedAt: 25, revivable: false, recordedAt: 25 };
+  expect(await recordWorkerAssignment(completed)).toBe(true);
   await recordWorkerAssignment({ ...assignment, label: 'Stale', recordedAt: 10 });
   await recordWorkerAssignment({ ...assignment, agentId: 'worker-2', label: 'Foreign', recordedAt: 30 });
   await flushSessions(); resetSessionStoreForTests();
   const restored = await getSession(session.id);
-  expect(restored?.workerAssignment).toEqual(assignment);
+  expect(restored?.workerAssignment).toEqual(completed);
   expect(restored?.origin?.task).toBe('Original task');
   expect(restored?.title).toBe('Original');
 });

@@ -87,12 +87,14 @@ const RETRY_ALARM = 'clf-bridge-drain';
  * decide three at the same instant, and handing them out one per pass would spread three
  * reloads across a minute and a half for no reason anybody chose.
  *
- * A one-shot re-armed at the end of every pass, rather than `periodInMinutes`: a period may not
+ * A one-shot re-armed before every pass, rather than `periodInMinutes`: a period may not
  * go below a minute at all, and that periodic form was why a repair armed at T+20 could wait
  * until T+75.
  */
 const RETRY_PERIOD_MIN = 0.5;
 let retryAlarmScheduled = false;
+// Keep the next wake independent of a slow browser operation. Never overlap the delivery pass.
+let retryPassRunning = false;
 
 let port = null;
 let token = null;
@@ -3174,6 +3176,7 @@ function connectWakeSocket() {
       wakeSocket = null;
       resetActivityWakeLimiter();
       void activeTabs?.revoke().catch(() => undefined);
+      scheduleRetry();
     }
   };
   // Existing startup/maintenance reconnects after app/browser restart. No retry timer.
@@ -6509,6 +6512,7 @@ if (chrome.runtime.onStartup && typeof chrome.runtime.onStartup.addListener === 
     // Tab-group ids are per browser session too (#128).
     void chrome.storage.local.remove(BACKGROUND_GROUP_MIRROR).catch(() => undefined);
     void load()
+      .then(() => scheduleRetry())
       .then(() => drainCommandAcks())
       .then(() => drain())
       .then(() => drainCloses())
@@ -6550,6 +6554,13 @@ async function drainWorkerArchive() {
 if (chrome.alarms && chrome.alarms.onAlarm && typeof chrome.alarms.onAlarm.addListener === 'function') {
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (!alarm || alarm.name !== RETRY_ALARM) return;
+    // The alarm is consumed now, not when the last awaited Chrome API finishes. A slow
+    // or suspended worker must not leave the next wake unarmed. Maintain's single-flight
+    // and this guard preserve one owner of the queued delivery transaction.
+    retryAlarmScheduled = false;
+    scheduleRetry();
+    if (retryPassRunning) return;
+    retryPassRunning = true;
     // Independent of the command passes below: a failure in either never holds up the other.
     void drainWorkerArchive().catch(() => undefined);
     void drainCommandAcks()
@@ -6558,10 +6569,8 @@ if (chrome.alarms && chrome.alarms.onAlarm && typeof chrome.alarms.onAlarm.addLi
       .then(() => maintain())
       .catch(() => undefined)
       .then(() => {
-        // Re-armed here and nowhere else. Every other caller of scheduleRetry() finds the
-        // alarm already standing and leaves it alone, which is what keeps a burst of failing
-        // requests from pushing the next pass further and further away.
-        retryAlarmScheduled = false;
+        retryPassRunning = false;
+        clearRetryIfIdle();
         scheduleRetry();
       });
   });
@@ -6750,6 +6759,7 @@ chrome.tabs.onUpdated.addListener((_id, changeInfo, tab) => {
 });
 
 void load()
+  .then(() => scheduleRetry())
   .then(() => ensurePaired())
   .catch(() => undefined)
   .then(() => reportPresence())

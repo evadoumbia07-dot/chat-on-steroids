@@ -75,6 +75,21 @@ describe('shared mission catalog', () => {
     const data = projectMissionTracking([legacy], null, () => inactive);
     expect(data.agents[0]).toMatchObject({ state: 'unknown', report_received: true });
     expect(data.missions[0]?.goal.decision).toBeNull();
+    expect(data.missions[0]).toMatchObject({ activity: 'completed', mission_progress: 'worker_report_only', completion_verified: false });
+  });
+  it('distinguishes a completed reply from an active or reported-met goal', () => {
+    const first = session('session-one', 'chat-one');
+    const goal = { ...inactive, objective: 'Finish the original task', enabled: true, own: true };
+    expect(projectMissionTracking([first], null, () => goal).missions[0]).toMatchObject({
+      activity: 'completed', mission_progress: 'goal_active_unverified', completion_verified: false });
+    expect(projectMissionTracking([first], null, () => ({ ...goal, decision: 'goal_reported_met' })).missions[0]).toMatchObject({
+      mission_progress: 'goal_reported_met_unverified', completion_verified: false });
+    expect(projectMissionTracking([first], null, () => ({ ...goal, error: 'timeout_or_cancelled' })).missions[0]).toMatchObject({
+      mission_progress: 'attention_required', completion_verified: false });
+    expect(projectMissionTracking([first], null, () => goal, new Set([first.id])).missions[0]).toMatchObject({
+      mission_progress: 'handoff_in_progress', completion_verified: false });
+    expect(projectMissionTracking([first], null, () => ({ ...goal, enabled: false })).missions[0]).toMatchObject({
+      mission_progress: 'objective_inactive_unverified', completion_verified: false });
   });
   it('excludes helper chats, redacts recognizable credentials and never includes raw queues', () => {
     const secret = 'sk-' + 'a'.repeat(30); const data = swarm();

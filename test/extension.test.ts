@@ -2191,6 +2191,26 @@ describe('exact chat recovery from a fresh Chrome tab scan', () => {
     expect(asked).toEqual([]);
   });
 
+  it('keeps the next wake armed while a slow status request is outstanding without overlapping delivery', async () => {
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const { fetch, asked } = appWith(null);
+    const worker = loadWorker({ local: new FakeStorageArea(paired), session: new FakeStorageArea(),
+      fetch: async (url, init) => {
+        if (new URL(url).pathname === '/status') await hold;
+        return fetch(url, init);
+      } });
+    try {
+      await worker.fireAlarm();
+      const count = worker.alarmCreate.mock.calls.length;
+      expect(count).toBeGreaterThan(0);
+      await worker.fireAlarm();
+      expect(worker.alarmCreate.mock.calls.length).toBe(count + 1);
+      expect(asked).toEqual([]);
+    } finally { release(); }
+    await vi.waitFor(() => expect(asked).toEqual(['status']));
+  });
+
   /**
    * How long a repair can sit in the app before this browser sees it.
    *

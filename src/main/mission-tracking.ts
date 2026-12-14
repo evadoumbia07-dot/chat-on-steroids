@@ -101,10 +101,20 @@ export function projectMissionTracking(sessions: readonly SessionSummary[], snap
     const activity = session.activityExpiresAt != null && session.activityExpiresAt > now ? 'observed_active' :
       session.approvalWaitingAt != null ? 'approval_waiting' : session.browserRecoveryDismissedAt != null ? 'recovery_dismissed' :
       session.lastTurnOutcome ?? 'unknown';
+    // Turn completion is not mission completion. Preserve the existing activity
+    // projection for consumers, but expose a separate conservative goal state.
+    // This read model has no authority to attest completion or trigger retries.
+    const missionProgress = isWorker ? 'worker_report_only' :
+      goal.decision === 'goal_reported_met' ? 'goal_reported_met_unverified' :
+      compacting.has(session.id) ? 'handoff_in_progress' :
+      goal.blocked || goal.error || activity === 'approval_waiting' || activity === 'recovery_dismissed' || activity === 'failed' ? 'attention_required' :
+      goal.enabled && goal.own ? 'goal_active_unverified' :
+      goal.objective ? 'objective_inactive_unverified' : 'unknown_unverified';
     return [{ session_id: session.id, role: isWorker ? 'worker' : 'primary', title: clean(session.title, 160),
       project_id: session.projectId ?? null, parent_session_id: session.origin?.fromSessionId ?? null,
       started_at: session.startedAt, updated_at: session.updatedAt, last_tool_at: session.lastToolCallAt,
       last_tool: clean(session.lastToolActivity?.title, 160), activity, last_turn_outcome: session.lastTurnOutcome,
+      mission_progress: missionProgress, completion_verified: false as const,
       errors: session.errors, tool_calls: session.toolCalls, context_tokens: session.contextTokens, total_tokens: session.estimatedTokens,
       conversation_count: session.chatIds.length, last_handoff_at: session.lastHandoffAt,
       committed_resume: !!session.lastCommittedResumeHandoffId, compacting: compacting.has(session.id),

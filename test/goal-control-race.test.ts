@@ -95,6 +95,21 @@ it('withholds objective-based activation until its actual rename succeeds', asyn
   expect((await storedControls()).objectives).toEqual([{ conversationId: SOURCE, objective: 'Finish the accepted task' }]);
 });
 
+it('persists after-turn with a named objective and carries both to the replacement conversation', async () => {
+  const token = await goal.beginNamedGoalSave(SOURCE, 'loop', true);
+  expect(goal.goalSwitchFor(SOURCE).enabled).toBe(false);
+  await goal.setGoalObjectiveNow(SOURCE, 'Complete the durable mission with proof', token);
+  await goal.commitNamedGoalSave(SOURCE, token, true);
+  expect(goal.goalSwitchFor(SOURCE)).toMatchObject({ enabled: true, mode: 'loop', afterTurn: true });
+  expect(goal.moveGoalObjective(SOURCE, TARGET)).toBe(true);
+  expect(goal.moveGoalSwitch(SOURCE, TARGET)).toBe(true);
+  expect(goal.goalObjectiveFor(TARGET)).toBe('Complete the durable mission with proof');
+  expect(goal.goalSwitchFor(TARGET)).toMatchObject({ enabled: true, mode: 'loop', afterTurn: true });
+  expect(goal.goalSwitchFor(SOURCE).own).toBe(false);
+  const stored = await storedControls();
+  expect(stored.switches).toContainEqual(expect.objectContaining({ conversationId: TARGET, enabled: true, mode: 'loop', afterTurn: true }));
+});
+
 it.each([false, true])('never restores a cleared switch after a delayed save (rename rejected=%s)', async reject => {
   await goal.setGoalSwitchNow(SOURCE, 'goal', true);
   const gate = delayedWrite(goal.GOAL_SWITCHES_STATE, reject);

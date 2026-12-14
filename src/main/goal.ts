@@ -1228,7 +1228,7 @@ export function registerGoalDecisionChat(conversationId: string, sourceSessionId
 export function namedGoalSaveCurrent(conversationId: string, token: string): boolean {
   return goalSwitches.get(conversationId)?.pendingObjective === token;
 }
-export async function beginNamedGoalSave(conversationId: string, mode: GoalMode): Promise<string> {
+export async function beginNamedGoalSave(conversationId: string, mode: GoalMode, afterTurn?: boolean): Promise<string> {
   const token = randomUUID();
   let existing: boolean | undefined;
   invalidateGoalControlWrites(pendingGoalObjectives, [conversationId]);
@@ -1236,7 +1236,7 @@ export async function beginNamedGoalSave(conversationId: string, mode: GoalMode)
     const before = goalSwitches.get(target);
     if (before?.role === 'decision') throw new Error('goal_worker_chat');
     const staged = new Map(goalSwitches);
-    staged.set(target, { enabled: false, mode, afterTurn: before?.afterTurn ?? false,
+    staged.set(target, { enabled: false, mode, afterTurn: afterTurn ?? before?.afterTurn ?? false,
       at: Math.max(Date.now(), (before?.at ?? 0) + 1), pendingObjective: token });
     goalSwitches.set(target, staged.get(target)!);
     const draft = drafts.get(target);

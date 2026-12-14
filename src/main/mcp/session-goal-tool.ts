@@ -33,7 +33,7 @@ function result(view: SessionControlsView): ToolResult {
 export function registerSessionGoalTool(reg: SurfaceRegistrar): void {
   reg.register('session_goal', toolDeclaration('session_goal', () => ({
     title: 'Native session Goal and Loop',
-    description: 'Read this exact recorded primary chat’s native Goal/Loop status. Only on explicit user request, configure or pause its persistent objective, or request native Compact & Resume for context length. No other session can be targeted. Uses existing native recovery, settings and consent; refuses worker/blocked chats, unidentified requests and API-backed activation. A request accepted is not proof of completion. Never use to evade provider limits.',
+    description: 'Read native Goal/Loop status for this exact recorded conversation. On explicit user request, configure or pause its objective, or request Compact & Resume. Mutations require the eligible main chat, exact identity and native permissions; API activation is refused. Acceptance is not completion; provider limits still apply.',
     inputSchema: schema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
   })), async input => guard('session_goal', async () => {

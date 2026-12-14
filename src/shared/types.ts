@@ -476,6 +476,8 @@ export interface McpSettings {
   suppressUnattributedNotices?: boolean;
   /** Expose CoS browser MCP tools independently of native Desktop permissions. On by default. */
   browserToolsEnabled?: boolean;
+  /** Explicit owner opt-in: these Setup profiles may read the local shared mission catalog. */
+  sharedMissionTrackingProfiles?: string[];
 }
 
 /** The opt-in local control API for an agent watching this app (`src/main/control-api.ts`). */

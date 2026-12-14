@@ -5518,12 +5518,16 @@ export async function archiveWorkerAssignments(snapshot: SwarmSnapshot | null): 
     const info = agent?.info;
     if (info?.role !== 'worker' || typeof info.conversationId !== 'string' || typeof info.id !== 'string' ||
         typeof info.label !== 'string' || typeof info.task !== 'string') continue;
-    const key = JSON.stringify([info.id, info.label, info.task]);
+    // Archive meaningful state transitions as well as a changed assignment. Do not write
+    // every heartbeat or message acknowledgement into session metadata.
+    const projection = { conversationId: info.conversationId, agentId: info.id, label: info.label, task: info.task,
+      nativeState: info.state, runId: info.runId, allocationRunId: info.workerAllocationRunId,
+      primeConversationId: info.primeConversationId, result: info.result?.slice(0, 4000) ?? null,
+      finishedAt: info.finishedAt, sleptAt: info.sleptAt, revivable: info.revivable };
+    const key = JSON.stringify(projection);
     if (archivedAssignments.get(info.conversationId) === key) continue;
     try {
-      await recordWorkerAssignment({ conversationId: info.conversationId, agentId: info.id,
-        label: info.label, task: info.task, recordedAt: snapshot.savedAt });
-      archivedAssignments.set(info.conversationId, key);
+      if (await recordWorkerAssignment({ ...projection, recordedAt: snapshot.savedAt })) archivedAssignments.set(info.conversationId, key);
     } catch (err) {
       logWarn(`could not archive worker presentation: ${err instanceof Error ? err.message : String(err)}`);
     }

@@ -1,0 +1,5 @@
+# Installation identity checked by the existing ECOM OS Guardian.
+provider: github
+owner: evadoumbia07-dot
+repo: chat-on-steroids
+updaterCacheDirName: chat-on-steroids-ecom-updater

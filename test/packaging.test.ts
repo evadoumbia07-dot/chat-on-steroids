@@ -41,6 +41,13 @@ function yamlFile(relative: string): any {
 }
 
 describe('cross-platform packaging targets', () => {
+  it('ships the ECOM release identity and validates it during the native smoke', () => {
+    const config = yamlFile('electron-builder.yml');
+    const marker = yamlFile('resources/ecom-app-update.yml');
+    expect(config.extraResources).toContainEqual({ from: 'resources/ecom-app-update.yml', to: 'app-update.yml' });
+    expect(marker).toMatchObject({ provider: 'github', owner: 'evadoumbia07-dot', repo: 'chat-on-steroids' });
+    expect(readFileSync(path.join(root, 'scripts/smoke-packaged-runtime.mjs'), 'utf8')).toContain('Packaged release channel is not the ECOM OS fork');
+  });
   it('stages only the target Windows Pets FFI and probes the packaged binding', () => {
     const config = yamlFile('electron-builder.yml');
     expect(config.files).toContain('!node_modules/@koromix/koffi-*/**/*');

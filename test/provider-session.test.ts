@@ -57,14 +57,15 @@ it('accepts only host metadata and isolates the Setup, surface, subject and conv
   expect(providerSessionKey('core', 'profile-a', {}, meta('x'.repeat(513)))).toBeNull();
 });
 
-it('reports only presence-level provider metadata for agents and never echoes opaque values', () => {
+it.each(['agents', 'session_goal', 'session_finish', 'update_plan'])('reports only presence-level provider metadata for %s and never echoes opaque values', tool => {
   const session = 'opaque-private-conversation-value';
   const subject = 'opaque-private-subject-value';
   const userAgent = 'ChatGPT/26.1120.50957 (Linux; x86_64)';
-  const body = { method: 'tools/call', params: { name: 'agents', arguments: { action: 'status' }, _meta: {
+  const body = { method: 'tools/call', params: { name: tool, arguments: { action: 'status' }, _meta: {
     'openai/session': session, 'openai/subject': subject, 'openai/userAgent': userAgent
   } } };
   const line = providerSessionDiagnostic('core', body, 'request-id-private', providerSessionKey('core', 'profile-a', {}, body));
+  expect(line).toContain(`MCP ${tool} identity diagnostic:`);
   expect(line).toContain('surface=core request_id=present openai_session=present openai_subject=present');
   expect(line).toContain('provider_key=valid user_agent_hint=chatgpt');
   expect(line).toContain('provider session is a scoped principal, not a transcript mapping');
@@ -280,6 +281,27 @@ it('keeps old frontend provenance after compaction and requires proof for the su
   await observeProviderSessionRequest('old-frontend', key());
   expect(requestCorrelation('old-frontend')).toMatchObject({ sessionId: a.id, conversationId: 'chat-a' });
   expect(await observeProviderSessionRequest('unproved-successor', key('core', 'opaque-chat-successor'))).toBe('unbound');
+});
+
+it('learns an exactly proven successor after compaction and restores its binding without reassigning the old chat', async () => {
+  const a = await prove();
+  const oldKey = key();
+  const successorKey = key('core', 'opaque-chat-successor');
+  await observeProviderSessionRequest('native-a', oldKey);
+  await rebindSession(a.id, 'chat-a', 'chat-successor');
+  await observeProviderSessionRequest('successor-native', successorKey);
+  await observeProviderSessionRequest('successor-pending', successorKey);
+  const waiting = awaitRequestCorrelation('successor-pending', 10_000);
+  observeRequestCorrelation({ requestId: 'successor-native', conversationId: 'chat-successor',
+    sessionId: a.id, messageId: 'successor-message', tool: '', observedAt: Date.now() });
+  expect(await waiting).toMatchObject({ sessionId: a.id, conversationId: 'chat-successor' });
+  await durable.flushDurable();
+  resetCorrelationRegistryForTests();
+  await restoreRequestCorrelations();
+  expect(await observeProviderSessionRequest('successor-restarted', successorKey)).toBe('known');
+  expect(requestCorrelation('successor-restarted')).toMatchObject({ sessionId: a.id, conversationId: 'chat-successor' });
+  expect(await observeProviderSessionRequest('old-restarted', oldKey)).toBe('known');
+  expect(requestCorrelation('old-restarted')).toMatchObject({ sessionId: a.id, conversationId: 'chat-a' });
 });
 
 it('does not publish a derived owner before commit or retain it when that write fails', async () => {

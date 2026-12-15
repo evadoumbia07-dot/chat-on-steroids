@@ -38,8 +38,13 @@ export function registerSessionGoalTool(reg: SurfaceRegistrar): void {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
   })), async input => guard('session_goal', async () => {
     if (!reg.sessionToolsLive || !getConfig().sessions.record) return reg.featureDisabled('Session recording', 'Settings → Chat');
-    const { sessionId, conversationId } = currentCaller();
-    if (!sessionId || !conversationId) return failIdentity('Exact recorded session and conversation identity required. No state was changed.');
+    const { sessionId, conversationId, providerSessionKey } = currentCaller();
+    if (!sessionId || !conversationId) {
+      // The provider principal used by the native agents broker is not itself a
+      // recorded conversation. Never guess a goal target from another session.
+      if (providerSessionKey) return failIdentity('PROVIDER_SESSION_NOT_ATTACHED: The host session is recognized, but no exact recorded conversation is attached. Open the intended existing conversation in CoS or its paired browser to establish native proof; use its native Goal/Loop controls there. No state was changed.');
+      return failIdentity('Exact recorded session and conversation identity required. No state was changed.');
+    }
     const current = await sessionControlsFor(sessionId, conversationId);
     if (input.action === 'status') return result(current);
     if (reg.ctx.readOnly || getConfig().readOnly || !reg.caps.command || !getConfig().capabilities.command)

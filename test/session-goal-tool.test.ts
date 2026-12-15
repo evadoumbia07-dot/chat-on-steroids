@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SurfaceRegistrar, ToolResult } from '../src/main/mcp/kernel.js';
 
 const fixtures = vi.hoisted(() => ({
-  caller: { sessionId: 'session-one', conversationId: 'chat-one' } as { sessionId?: string; conversationId?: string },
+  caller: { sessionId: 'session-one', conversationId: 'chat-one' } as { sessionId?: string; conversationId?: string; providerSessionKey?: string },
   config: { sessions: { record: true }, compaction: { auto: true, autoTokens: 400000 }, readOnly: false, capabilities: { command: true } },
   backend: 'chatgpt', worker: false,
   current: { sessionId: 'session-one', conversationId: 'chat-one', automation: 'off', objective: '', loopAfterTurn: false, blocked: '', job: null },
@@ -65,6 +65,19 @@ describe('native Goal MCP ownership and controls', () => {
     fixtures.caller = { sessionId: 'session-one' };
     expect((await invoke(request)).isError).toBe(true);
     expect(fixtures.controls).not.toHaveBeenCalled();
+  });
+  it('distinguishes an unattached provider session without reading or mutating any conversation', async () => {
+    fixtures.caller = { providerSessionKey: 'a'.repeat(64) };
+    for (const action of [{ action: 'status' }, request, { action: 'pause' }, { action: 'compact' }]) {
+      const reply = await invoke(action);
+      expect(reply.isError).toBe(true);
+      expect(JSON.stringify(reply.content)).toContain('PROVIDER_SESSION_NOT_ATTACHED');
+      expect(JSON.stringify(reply.content)).not.toContain(fixtures.caller.providerSessionKey);
+    }
+    expect(fixtures.controls).not.toHaveBeenCalled();
+    expect(fixtures.objective).not.toHaveBeenCalled();
+    expect(fixtures.automation).not.toHaveBeenCalled();
+    expect(fixtures.compact).not.toHaveBeenCalled();
   });
   it('refuses a stale or rotated session', async () => {
     fixtures.controls.mockRejectedValueOnce(new Error('conversation_changed'));

@@ -4712,6 +4712,48 @@ describe('automatic compaction', () => {
       });
     });
 
+  it.each(['goal', 'loop', 'off', 'provider-limit', 'ordinary-failure'] as const)(
+    'recovers an exact full chat without an earlier summary (%s)', async scenario => {
+      await pair();
+      const conversationId = randomUUID();
+      const full = 'You’ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.';
+      await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'user_message', time: Date.now(), messageId: 'original-brief', text: 'Complete the inventory migration and verify the resulting files.' }
+      ] } });
+      await settled();
+      const sessionId = (await request('GET', `/activity?conversationId=${conversationId}`)).body.sessionId;
+      expect((await getSession(sessionId))?.lastHandoffId).toBeFalsy();
+      await setSessionAutomation(sessionId, scenario === 'off' ? 'off' : scenario === 'loop' ? 'loop' : 'goal');
+      const { setGoalObjectiveNow } = await import('../src/main/goal.js');
+      await setGoalObjectiveNow(conversationId, 'Complete the inventory migration');
+      const events = [
+        { kind: 'turn_start', time: Date.now(), turnId: 'full-turn' },
+        ...(scenario === 'provider-limit' ? [{ kind: 'chat_error', time: Date.now(), turnId: 'full-turn', text: 'ChatGPT temporarily limited access to this conversation history.', recoverable: false, blocking: true, retryAt: Date.now() + 600_000 }] : []),
+        { kind: 'turn_end', time: Date.now(), turnId: 'full-turn', outcome: 'failed', detail: scenario === 'ordinary-failure' ? 'Connection interrupted' : full }
+      ];
+      await request('POST', '/events', { body: { conversationId, events } });
+      await settled();
+      const ticket = continuationForSession(sessionId);
+      if (scenario !== 'goal' && scenario !== 'loop') { expect(ticket).toBeNull(); return; }
+      expect(ticket).toMatchObject({ automatic: true, state: 'awaiting-chat' });
+      const { readHandoff } = await import('../src/main/session/store.js');
+      const handoff = await readHandoff(sessionId, ticket!.handoffId!);
+      expect(handoff?.text).toContain('LOCAL RECOVERY HANDOFF');
+      expect(handoff?.text).toContain('Complete the inventory migration');
+      expect(handoff?.text).toContain('not evidence that the task was completed');
+      await request('POST', '/events', { body: { conversationId, events } });
+      expect(continuationForSession(sessionId)?.token).toBe(ticket!.token);
+      expect((await getSession(sessionId))?.conversationId).toBe(conversationId);
+      const successor = randomUUID();
+      expect(await claimContinuationNow(ticket!.token, 'page-b')).not.toBeNull();
+      expect(await commitContinuation(ticket!.token, successor)).toBe(true);
+      expect((await getSession(sessionId))?.conversationId).toBe(successor);
+      const { goalObjectiveFor, goalSwitchFor } = await import('../src/main/goal.js');
+      expect(goalObjectiveFor(successor)).toBe('Complete the inventory migration');
+      expect(goalSwitchFor(successor)).toMatchObject({ enabled: true, mode: scenario });
+      expect(continuationForSession(sessionId)).toBeNull();
+    });
+
   /**
    * A chat whose last turn produced nothing, and the silence nobody reported.
    *

@@ -1090,6 +1090,29 @@ describe('the reply', () => {
     expect(view.reply).toBe('');
   });
 
+  it.each([true, false])('reconsiders premature completion with unfinished recorded work (helper cooperates: %s)', async cooperates => {
+    const id = 'c-unfinished-stop-' + cooperates;
+    const sessionId = await seed(id);
+    const { updateSessionPlan } = await import('../src/main/session/store.js');
+    expect(await updateSessionPlan(sessionId, id, { plan: [{ step: 'Implement and test the remaining migration', status: 'pending' }] }, 1050)).toBe(true);
+    const sent: string[] = [];
+    globalThis.fetch = (async (_url: string, init: RequestInit) => {
+      sent.push(String(init.body));
+      return sent.length === 2 && cooperates ? decision('continue', 'Implement and test `migration`') : decision('stop');
+    }) as never;
+    goal.startGoalDraft({ sessionId, conversationId: id, turnId: 'g-1' });
+    const view = await settled(id);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toContain('conflicts with the recorded unfinished plan');
+    if (cooperates) {
+      expect(view.stage).toBe('ready');
+      expect(view.reply).toContain('`migration`');
+    } else {
+      expect(view).toMatchObject({ stage: 'failed', error: 'goal_helper_stop_unverified', retryable: false });
+      expect(goal.goalOutcomeFor(id)?.stage).not.toBe('no-reply');
+    }
+  });
+
   // #2286: the run is over when the helper says the goal is met, so the app can let go of the session's browser tabs.
   it('tells the app which session reached its goal, once, and not when it sends a message', async () => {
     const reached: Array<string | undefined> = [];

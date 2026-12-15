@@ -17,7 +17,7 @@ import { browserControl } from './browser-control.js';
 import type { BrowserResult } from '../shared/browser-control.js';
 import { goalErrorKey, goalErrorMessage } from '../shared/goal-errors.js';
 import { MAX_CHATGPT_MESSAGE_CHARS, userPromptText } from '../shared/user-prompt.js';
-import { CONVERSATION_DELETED } from '../shared/chat-error.js';
+import { CONVERSATION_DELETED, MAXIMUM_LENGTH_NOTICE } from '../shared/chat-error.js';
 import { prepareSessionPrompt } from './session/prompt.js';
 import { NEW_CHAT, noteAutomaticReply } from './session/automatic-replies.js';
 import { pendingChatModelRequest, observeChatModels, requestChatModels, wantsSelectionCatalog, observeSelectionCatalog } from './chat-models.js';
@@ -104,6 +104,7 @@ import {
   goalArmedFor,
   GOAL_HOLD_TOOLS,
   goalObjectiveFor,
+  localGoalRecoveryBrief,
   goalPendingReplyFor,
   goalReplySourceTurn,
   consumeGoalReplyForInputNow,
@@ -9107,6 +9108,56 @@ async function failedCompactionTurnCurrent(conversationId: string, sessionId: st
   return !!after && after.conversationId === conversationId && !after.activeTurnId && after.events === before.events;
 }
 
+/** ChatGPT explicitly says this chat is full and to start a new one. With no saved brief,
+ * reconstruct a partial handoff from the existing local session, then use the ordinary
+ * continuation transaction. A history-rate limit, stale error, or arbitrary failed turn
+ * must never authorize this path. */
+async function recoverFullGoalWithoutSummary(conversationId: string, sessionId: string, turnId: string): Promise<boolean> {
+  const eligible = () => getConfig().compaction.auto && !goalFencedChat(conversationId) &&
+    goalArmedFor(conversationId) && goalSwitchFor(conversationId).enabled &&
+    !goalObjectiveSavePending(conversationId) && !stopRequestedFor(conversationId) &&
+    providerHistoryBackoff(conversationId) === null && runningToolCalls(conversationId) === 0;
+  if (!eligible() || compactionFilings.has(conversationId)) return false;
+  compactionFilings.add(conversationId);
+  try {
+    const current = async () => {
+      const session = await getSession(sessionId);
+      if (!session || session.conversationId !== conversationId || session.lastHandoffId ||
+          session.endedAt !== null || session.browserRecoveryDismissedAt !== undefined ||
+          !automaticCompactionAllowed(session) || !await failedCompactionTurnCurrent(conversationId, sessionId, turnId)) return false;
+      const [end] = await readRecentEvents(sessionId, 1, { kinds: ['turn_start', 'turn_end', 'user_message', 'assistant_message', 'tool_call', 'page_tool'] });
+      return end?.kind === 'turn_end' && end.turnId === turnId && end.outcome === 'failed' &&
+        MAXIMUM_LENGTH_NOTICE.test(end.detail ?? '') && eligible();
+    };
+    if (!await current()) return false;
+    const waiting = continuationForSession(sessionId);
+    if (waiting && (!waiting.automatic || waiting.state !== 'awaiting-summary' || waiting.handoffId)) return false;
+    const brief = await localGoalRecoveryBrief(sessionId, conversationId);
+    if (!brief || !await current()) return false;
+    const existing = continuationForSession(sessionId);
+    if (existing && (!existing.automatic || existing.state !== 'awaiting-summary' || existing.handoffId)) return false;
+    const opened = existing ?? await openContinuationNow(sessionId, conversationId, true);
+    if (!eligible() || !await failedCompactionTurnCurrent(conversationId, sessionId, turnId) ||
+        continuationForSession(sessionId)?.token !== opened.token) return false;
+    const handoff = await attachSummary(opened.token, brief);
+    if (!handoff) return false;
+    if (!eligible() || !await failedCompactionTurnCurrent(conversationId, sessionId, turnId)) {
+      await cancelResumeNow(sessionId, undefined, 'cancelled', opened.token);
+      return false;
+    }
+    queueResumeCommand(sessionId, opened.token);
+    await deliver();
+    logInfo(`bridge: ${conversationId} reached its maximum length; queued native Resume from local recovery handoff ${handoff.id}`);
+    changed();
+    return true;
+  } catch (error) {
+    logWarn(`bridge: could not recover the full Goal chat ${conversationId} — ${(error as Error).message}`);
+    return false;
+  } finally {
+    compactionFilings.delete(conversationId);
+  }
+}
+
 async function considerAutomaticCompaction(conversationId: string, sessionId: string, failedTurn?: string): Promise<void> {
   if (!getConfig().compaction.auto || compactionFilings.has(conversationId)) return;
   if (goalFencedChat(conversationId) || continuationForSession(sessionId) || stopRequestedFor(conversationId)) return;
@@ -10573,6 +10624,10 @@ async function noteRecoveryObservations(
     }
     else endActivity(conversationId);
   }
+
+  if (sessionId && activity.terminal && ended?.turnId && ended.outcome === 'failed' &&
+      MAXIMUM_LENGTH_NOTICE.test(ended.detail ?? '') &&
+      await recoverFullGoalWithoutSummary(conversationId, sessionId, ended.turnId)) return;
 
   // Recording an alert does not authorize recovery. Older extension documents also publish
   // informational toasts (for example after refreshing connector actions) as chat_error,

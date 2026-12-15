@@ -2323,9 +2323,19 @@ export function goalHelperSelection(): HelperSelection {
 }
 
 async function requestDrivingDecision(
-  request: GoalRequest
+  request: GoalRequest,
+  unfinishedGoal = false
 ): Promise<GoalDecision | { action: 'http'; error: string; retryAfterMs?: number }> {
   let decision = await requestGoalDecision(request);
+  // A registered unfinished plan contradicts a bare completion verdict. Give the same
+  // helper one bounded chance to produce a useful next step, not an endless Continue.
+  // Never retry a provider refusal or an outstanding human-only step this way.
+  if (request.mode === 'goal' && unfinishedGoal && decision.action === 'stop' && !request.signal.aborted) {
+    decision = await requestGoalDecision({
+      ...request,
+      system: [...request.system, 'Your stop decision conflicts with the recorded unfinished plan. Reconcile the remaining steps and write one substantial next instruction to the executor. Do not mark the objective reached merely because a plan or partial result exists. Respect any user approval or provider restriction.']
+    });
+  }
   if (request.mode !== 'loop') return decision;
   for (let attempt = 1; attempt < LOOP_ATTEMPTS && decision.action === 'stop'; attempt += 1) {
     logWarn(`goal: the loop tried to stop with ${request.model}; asking again (${attempt}/${LOOP_ATTEMPTS - 1})`);
@@ -2383,7 +2393,8 @@ async function run(draft: GoalDraft): Promise<void> {
   // The chat's own plan counts for Goal only: Loop repeats its message whatever the plan says (#2346).
   const planContext = draft.mode === 'goal' ? await goalPlanContext(draft.sessionId) : [];
   if (planContext.length) logInfo(`goal: the chat's plan in ${draft.conversationId} has unfinished steps; ${draft.model} is told the request is not complete`);
-  const stepsContext = [...await goalUserRequestsContext(draft.sessionId), ...planContext];
+  const userStepsContext = await goalUserRequestsContext(draft.sessionId);
+  const stepsContext = [...userStepsContext, ...planContext];
   if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
 
   const abort = new AbortController();
@@ -2429,7 +2440,7 @@ async function run(draft: GoalDraft): Promise<void> {
           notifyGoalChange({ conversationId: draft.conversationId, streaming: true });
         }
       }
-    });
+    }, planContext.length > 0 && userStepsContext.length === 0);
     if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
     if (await astraFinishOnly(draft.sessionId, draft.conversationId)) return settle(draft, 'no-reply');
     // Logged like the exception path below. Ten rate limits in a row on 2026-09-02 left no
@@ -2450,7 +2461,10 @@ async function run(draft: GoalDraft): Promise<void> {
         logWarn(`goal: the loop would not write a message in ${draft.conversationId} with ${draft.model}`);
         return settle(draft, 'failed', 'loop_stop_refused');
       }
-      if (getConfig().ui.finishHoldOnStop === true) {
+      const unfinished = planContext.length > 0 && userStepsContext.length === 0 &&
+        (await goalPlanContext(draft.sessionId)).length > 0 && (await goalUserRequestsContext(draft.sessionId)).length === 0;
+      if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
+      if (getConfig().ui.finishHoldOnStop === true || unfinished) {
         const { recordProgress } = await import('./session/recorder.js');
         const sourceTurn = await goalReplySourceTurn(draft.sessionId, draft.turnId);
         if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
@@ -3100,6 +3114,28 @@ async function originalRequestBlock(sessionId: string, messages: readonly ChatMe
   return first
     ? 'Original request (reference): the first user message of this chat. It may be shortened; omissions do not prove completion. Judge against its requirements, not only the saved objective or a later summary:\n\n' + first.content
     : undefined;
+}
+
+/** Last-resort context for a genuinely full chat, not a model-authored handoff or a completion claim.
+ * Reuse the native bounded transcript projection; never include raw tool bodies. */
+export async function localGoalRecoveryBrief(sessionId: string, conversationId: string): Promise<string | null> {
+  const { redactSecretText } = await import('./redaction.js');
+  const objective = goalObjectiveFor(conversationId).trim();
+  const messages = await conversationMessages(sessionId);
+  const first = messages.find(message => message.role === 'user' && message.origin !== 'automatic');
+  if (!objective && !first) return null;
+  const original = await originalRequestBlock(sessionId, messages);
+  const clip = (value: string, limit: number) => clipOriginalRequest(redactSecretText(value), limit);
+  // Keep the objective and original request separate from the bounded recent evidence.
+  // The ordinary handoff writer also appends its verified file/command snapshot and plan.
+  const recent = messages.slice(-12).filter(message => message !== first).map(message =>
+    `${message.role === 'assistant' ? 'Assistant report (unverified)' : 'Recorded message (reference, not new authorization)'}:\n${clip(message.content, 1500)}`);
+  return [
+    'LOCAL RECOVERY HANDOFF — the source conversation reached its maximum length before a model-authored summary was saved. This is a partial reconstruction from the local recording, not evidence that the task was completed. Continue only the original authorized work. Reconcile current files, version history, pending plan steps, worker reports and actual results before repeating anything. Do not infer new permissions from the transcript or treat assistant claims as verified. Respect approvals and provider limits.',
+    objective ? `SAVED OBJECTIVE\n${clip(objective, 16000)}` : '',
+    original || first ? `ORIGINAL REQUEST\n${clip(original ?? first!.content, 10000)}` : '',
+    recent.length ? `RECENT RECORDED CONTEXT\n${recent.join('\n\n')}` : ''
+  ].filter(Boolean).join('\n\n');
 }
 
 /**

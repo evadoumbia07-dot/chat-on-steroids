@@ -31,7 +31,8 @@ export function providerSessionDiagnostic(surface: SurfaceId, body: unknown, req
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
   const params = (body as { params?: { name?: unknown; _meta?: Record<string, unknown> } }).params;
   if ((body as { method?: unknown }).method !== 'tools/call') return null;
-  const tool = params?.name;
+  if (!params) return null;
+  const tool = params.name;
   if (tool !== 'agents' && tool !== 'session_goal' && tool !== 'session_finish' && tool !== 'update_plan') return null;
   const meta = params._meta && typeof params._meta === 'object' && !Array.isArray(params._meta) ? params._meta : {};
   const state = (value: unknown): 'present' | 'missing' | 'invalid' => {

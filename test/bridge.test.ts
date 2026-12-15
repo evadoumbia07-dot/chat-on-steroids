@@ -8629,6 +8629,42 @@ describe('delivering a bootstrap', () => {
     }
   });
 
+  it.each([true, false])('allows a revival reporting Send a bounded receipt window (receipt arrives %s)', async arrives => {
+    vi.useFakeTimers();
+    try {
+      await pair();
+      spawn({ workers: [{ task: 'write the audit' }], caller: { conversationId: PRIME_CHAT } });
+      const bootstrap = await redeem();
+      const conversationId = 'dfdfdfdf-7654-3210-fedc-ba9876543210';
+      await request('POST', '/commands/ack', {
+        body: { id: bootstrap.id, status: 'sent', conversationId, agent: 'worker-1' }
+      });
+      finishAgent({ conversationId }, 'reported, waiting for more');
+      wake([{ to: 'worker-1', text: 'one revival only' }]);
+      const { id } = await waitForRevival();
+      const client = 'revival-sending-document';
+      await request('POST', '/commands/redeem', { body: { id, client, conversationId } });
+      await vi.advanceTimersByTimeAsync(REVIVAL_DEADLINE_MS - 50_000);
+      expect((await request('POST', '/commands/step', { body: { id, client: 'other-document', step: 'sending' } })).body).toEqual({ ok: false });
+      const sent = await request('POST', '/commands/step', { body: { id, client, step: 'sending' } });
+      expect(sent.body.ok).toBe(true);
+      expect(sent.body.expiresAt).toBeGreaterThanOrEqual(Date.now() + WORKER_SENDING_GRACE_MS - 1000);
+      await vi.advanceTimersByTimeAsync(51_000);
+      expect(swarmState().agents.find(agent => agent.id === 'worker-1')?.state).toBe('waking');
+      expect(pendingCommands().filter(entry => entry.id === id)).toHaveLength(1);
+      if (arrives) {
+        const ack = await request('POST', '/commands/ack', { body: { id, client, conversationId, status: 'sent' } });
+        expect(ack.body).toMatchObject({ committed: true });
+      } else {
+        await request('POST', '/commands/step', { body: { id, client, step: 'sending' } });
+        await vi.advanceTimersByTimeAsync(WORKER_SENDING_GRACE_MS + 1000);
+        const worker = swarmStateForCaller({ conversationId: PRIME_CHAT }).agents.find(agent => agent.id === 'worker-1');
+        expect(worker).toMatchObject({ state: 'sleeping', pending: 1 });
+        expect(pendingCommands().some(entry => entry.id === id)).toBe(false);
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
   it('gives a delivered revival the silence budget of a working worker, and no more', async () => {
     vi.useFakeTimers();
     try {

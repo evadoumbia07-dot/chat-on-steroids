@@ -346,8 +346,9 @@ export const WORKER_SENDING_GRACE_MS = 120_000;
  * from one prime message go one at a time. At thirty seconds the third of three was being
  * dropped as "waiting too long" while the text was on its way into the chat.
  * Slow successful pickups have since been reported near the ordinary ninety-second
- * deadline. Keep one absolute three-minute wake attempt; redeem never renews it and
- * expiry does not authorize another send.
+ * deadline. Keep one absolute three-minute wake attempt; redeem never renews it.
+ * Only an authenticated Send-stage report grants a bounded receipt window below;
+ * expiry never authorizes another send.
  */
 export const REVIVAL_DEADLINE_MS = 3 * 60_000;
 /**
@@ -6413,7 +6414,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     // A worker about to send gets its receipt window. Its page learns the new deadline from the reply, for
     // every stage that moved it, not only for `sending`: a page that kept the deadline it redeemed under
     // would give up while the app still allows it to run (#1086, #2270).
-    if (command.spec.type === 'worker' && (advanced || step === 'sending')) {
+    if ((command.spec.type === 'worker' && (advanced || step === 'sending')) ||
+        (command.spec.type === 'revive' && step === 'sending')) {
       armDeadline(command);
       const delay = Math.max(1, commandDeadlineDelay(command));
       logInfo(`bridge: ${specKey(command.spec)} reported ${step}; its deadline is ${Math.round(delay / 1000)}s from now`);
@@ -12960,12 +12962,19 @@ function revivalDeliveryProven(command: Command): boolean {
 }
 
 /**
- * When this revival stops being a wake attempt. Absolute from the wake, never renewed by a
- * redeem, so a page that never types cannot keep a worker `waking` forever; a proven
- * delivery moves it to the longer budget and nothing else does.
+ * When this revival stops being a wake attempt. A redeem does not extend its deadline.
+ * An owned page reporting Send gets a bounded receipt window, as for a fresh worker.
+ * Repeated Send reports cannot extend the absolute ceiling, and do not prove delivery.
+ * Only proven delivery moves it to the existing longer activity budget.
  */
 function revivalDeadlineAt(command: Command): number {
-  return command.createdAt + (revivalDeliveryProven(command) ? REVIVAL_ACTIVITY_MS : REVIVAL_DEADLINE_MS);
+  if (revivalDeliveryProven(command)) return command.createdAt + REVIVAL_ACTIVITY_MS;
+  const ordinary = command.createdAt + REVIVAL_DEADLINE_MS;
+  const { step, stepAt } = command.progress ?? {};
+  if (command.owner !== null && command.claimedAt !== null && step === 'sending' && stepAt !== undefined) {
+    return Math.min(ordinary + WORKER_SENDING_GRACE_MS, Math.max(ordinary, stepAt + WORKER_SENDING_GRACE_MS));
+  }
+  return ordinary;
 }
 
 function commandDeadlineDelay(command: Command, now = Date.now()): number {

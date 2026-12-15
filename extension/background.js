@@ -1196,6 +1196,27 @@ function discover(force = false) {
 
 async function discoverNow(force) {
   await load();
+  let candidates = PORTS;
+  if (globalThis.__cosBrowserWorker) {
+    // In the integrated browser, discovery belongs to the native host, not to the first
+    // listening CoS on this PC. In particular an isolated dev instance may have port 0.
+    let ownPort;
+    try { ownPort = await globalThis.__cosBrowserWorker.call('cos.bridgePort', []); }
+    catch { return null; }
+    if (!Number.isInteger(ownPort) || ownPort < 1 || ownPort > 65535) return null;
+    candidates = [ownPort];
+    if (port !== ownPort) {
+      // Never send a cached credential to a different listener. Explicit disconnect intent
+      // remains intact; the existing pairing path handles a fresh, authorized connection.
+      port = null;
+      token = null;
+      portCheckedAt = 0;
+      portCompatible = null;
+      appVersion = null;
+      appProtocol = null;
+      await persist();
+    }
+  }
   if (port !== null && !force) {
     if (Date.now() - portCheckedAt < PORT_TRUST_MS) return { port, paired: token !== null, compatible: portCompatible !== false, version: appVersion, bridge: appProtocol };
     const body = await hello(port);
@@ -1208,7 +1229,7 @@ async function discoverNow(force) {
       return { port, paired: body.paired === true, compatible: portCompatible, version: appVersion, bridge: appProtocol };
     }
   }
-  for (const candidate of PORTS) {
+  for (const candidate of candidates) {
     const body = await hello(candidate);
     if (body) {
       if (body.disconnected === true) await latchAppDisconnect();

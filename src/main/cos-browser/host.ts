@@ -184,6 +184,8 @@ export class CosBrowser {
 
   constructor(private readonly assets: {
     preloadDir: string; rendererUrl: () => string | null; rendererDir: string;
+    /** The listener owned by this app instance, never another app found on a nearby port. */
+    bridgePort?: () => number | null;
     /** The user closed or minimized a shown window: it hides to the tray and goes on running. */
     onUserHide?: () => void;
     /** Where a window the user minimizes goes: the taskbar or Dock (default), or the tray. */
@@ -299,6 +301,10 @@ export class CosBrowser {
 
   /** One `chrome.*` call from the extension worker. */
   private async answer(name: string, args: unknown): Promise<unknown> {
+    // ExtensionWorkerLink already authenticates the scope of the calling worker. This gives
+    // its built-in browser an exact local destination, without exposing credentials or adding
+    // a second pairing mechanism. No listener yet means it must wait, not discover another app.
+    if (name === 'cos.bridgePort') return { ok: true, value: this.assets.bridgePort?.() ?? null };
     const label = TRACE ? `${name}(${Array.isArray(args) ? traceIds(args) : ''})` : '';
     const late = TRACE ? setTimeout(() => logWarn(`cos browser trace: ${label} still pending after 10 s`), 10_000) : null;
     try {

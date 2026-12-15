@@ -806,7 +806,11 @@ async function dispatchTracked(
   // A step for the person (#1695) is shown in its own chat and refused without it, so it waits for
   // the page's proof like session_finish: ChatGPT can hand one before that proof arrives (VM, 2026-11-07).
   const stepForPerson = name === 'ask_user_to_run' || name === 'user_request_status';
-  const needsExactIdentity = name === 'session_finish' || stepForPerson || desktopContext || (!allowUnattributed && (
+  // Goal/Loop consumes the recorded conversation just like session_finish. Wait for
+  // the existing exact request correlation before native access checks, including
+  // when unrelated request-scoped calls are allowed. Never infer a selected chat.
+  const nativeGoalContext = name === 'session_goal';
+  const needsExactIdentity = name === 'session_finish' || nativeGoalContext || stepForPerson || desktopContext || (!allowUnattributed && (
     name === 'exec' || name === 'update_plan' || (identitySensitive && swarmRunning())
   ));
   if (!context.caller.conversationId && needsExactIdentity && requestId) {

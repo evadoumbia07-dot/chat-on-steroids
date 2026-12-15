@@ -4097,6 +4097,32 @@ describe('agent-maintained plans over MCP', () => {
   });
 });
 
+describe('native Goal MCP exact identity at ingress', () => {
+  it('waits for delayed exact Goal status proof, and never uses an unrelated conversation', async () => {
+    ctx.sessionTools = true;
+    ctx.agentTools = false;
+    const source = await createSession({ conversationId: 'native-goal-late-source' });
+    const other = await createSession({ conversationId: 'native-goal-late-other' });
+    const send = (requestId: string | null) => modern('tools/call',
+      { name: 'session_goal', arguments: { action: 'status' } }, requestId ? { 'x-request-id': `${requestId}/att1` } : {});
+    expect(failed(await send(null))).toBe(true);
+    const pending = send('wfr_native_goal_late');
+    await vi.waitFor(() => expect(inFlightMcpRequests()).toBeGreaterThan(0), { timeout: 10_000 });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(inFlightMcpRequests()).toBeGreaterThan(0);
+    expect(observeRequestCorrelation({ requestId: 'wfr_native_goal_unrelated', conversationId: 'native-goal-late-other',
+      sessionId: other.id, messageId: 'msg-native-goal-other', tool: 'session_goal', observedAt: Date.now() })).toBe('stored');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(inFlightMcpRequests()).toBeGreaterThan(0);
+    expect(observeRequestCorrelation({ requestId: 'wfr_native_goal_late', conversationId: 'native-goal-late-source',
+      sessionId: source.id, messageId: 'msg-native-goal-source', tool: 'session_goal', observedAt: Date.now() })).toBe('stored');
+    const result = await pending;
+    expect(failed(result)).toBe(false);
+    expect(textOf(result)).toContain(source.id);
+    expect(textOf(result)).not.toContain(other.id);
+  });
+});
+
 describe('steps handed to the person over MCP (#1695)', () => {
   const setup = (): void => {
     ctx.readOnly = false;

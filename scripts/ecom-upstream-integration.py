@@ -13,7 +13,9 @@ from pathlib import Path
 
 UPSTREAM = "https://github.com/totec448-spec/chat-on-steroids.git"
 OWNER = "https://github.com/evadoumbia07-dot/chat-on-steroids.git"
-OWNER_BRANCH = "fix/ecom-cos-2160-native-integration-20261214"
+OWNER_BRANCH = "fix/ecom-cos-native-first-20261216"
+OWNER_BASELINE = "f3dcbfffe78c7006329226479cd61944afd00e93"
+OWNER_TRACKING_REF = "refs/ecom/integration/owner-native-first-20261216"
 HEX = re.compile(r"[0-9a-f]{40}\Z")
 VERSION = re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}\Z")
 REQUIRED = (
@@ -102,6 +104,12 @@ def prepare(repo, base, stable, stable_version):
     return dict(result, status="CANDIDATE_PREPARED", candidate=candidate,
                 candidate_ref=ref, validation_required=True)
 
+def check_owner_history(repo, owner_id, prior=None):
+    if not ancestor(repo, OWNER_BASELINE, owner_id):
+        raise SyncError("OWNER_BASELINE_MISMATCH")
+    if prior and not ancestor(repo, prior, owner_id):
+        raise SyncError("OWNER_HISTORY_REWRITE")
+
 def sync(repo, stable_version):
     version(stable_version)
     repo = Path(repo).resolve(strict=True)
@@ -118,7 +126,7 @@ def sync(repo, stable_version):
     if not HEX.fullmatch(tag_id) or not HEX.fullmatch(expected):
         raise SyncError("OFFICIAL_STABLE_TAG_UNAVAILABLE")
     tag_ref = "refs/ecom/upstream/" + tag.removeprefix("refs/tags/")
-    base_ref = "refs/ecom/integration/owner"
+    base_ref = OWNER_TRACKING_REF
     # Pin the tag object itself. Even refs outside refs/tags must never be
     # silently moved if a release tag was rewritten.
     rc, prior_tag = git(repo, "show-ref", "--verify", "--hash", tag_ref, allowed=(0, 1, 128))
@@ -141,8 +149,7 @@ def sync(repo, stable_version):
     if oid(repo, owner_id + "^{commit}") != owner_id:
         raise SyncError("OWNER_MOVED_DURING_FETCH")
     rc, prior = git(repo, "show-ref", "--verify", "--hash", base_ref, allowed=(0, 1, 128))
-    if rc == 0 and not ancestor(repo, prior, owner_id):
-        raise SyncError("OWNER_HISTORY_REWRITE")
+    check_owner_history(repo, owner_id, prior if rc == 0 else None)
     git(repo, "update-ref", base_ref, owner_id, prior if rc == 0 else "0" * 40)
     return prepare(repo, owner_id, expected, stable_version)
 

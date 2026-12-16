@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name("ecom-upstream-integration.py")
 spec = importlib.util.spec_from_file_location("ecom_upstream_integration", SCRIPT)
@@ -53,6 +54,16 @@ class IntegrationTests(unittest.TestCase):
         stable = self.g("rev-parse", "HEAD")
         self.g("checkout", "-q", "owner")
         return stable
+
+    def test_native_first_history_is_pinned_and_not_rewritten(self):
+        with patch.object(sync, "OWNER_BASELINE", self.base):
+            sync.check_owner_history(self.repo, self.base)
+            with self.assertRaisesRegex(sync.SyncError, "OWNER_BASELINE_MISMATCH"):
+                sync.check_owner_history(self.repo, self.stable)
+            stable = self.new_release()
+            with self.assertRaisesRegex(sync.SyncError, "OWNER_HISTORY_REWRITE"):
+                sync.check_owner_history(self.repo, self.base, stable)
+        self.assertNotEqual(sync.OWNER_TRACKING_REF, "refs/ecom/integration/owner")
 
     def test_current_stable_is_noop(self):
         result = sync.prepare(self.repo, self.base, self.stable, "2.1.60")

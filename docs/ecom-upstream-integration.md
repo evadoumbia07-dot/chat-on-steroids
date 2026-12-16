@@ -2,11 +2,13 @@
 
 Upstream is `https://github.com/totec448-spec/chat-on-steroids.git`. Use the
 creator's stable release tag, not a moving `main` branch or a prerelease.
-The existing owner integration branch
-`fix/ecom-cos-2160-native-integration-20261214` is the canonical source until
-the team explicitly migrates that reference. Its name is not a version cap.
-New ECOM OS improvements belong on that branch, not in an untracked installed
-file or a separate fork.
+The native-first candidate uses `fix/ecom-cos-native-first-20261216`.
+Its source helper pins the reviewed baseline `f3dcbfffe78c7006329226479cd61944afd00e93`
+and a separate owner tracking ref, preserving the previous branch and its
+anti-rewrite history. The deployed Guardian still follows the prior branch
+until verified promotion of the native-first helper and its checksum policy.
+Do not overwrite the old tracking ref or change the official update channel.
+New ECOM OS improvements should preserve the native upstream behavior.
 
 The existing Guardian release check supplies the stable version to
 `scripts/ecom-upstream-integration.py`. The helper resolves the official tag and
